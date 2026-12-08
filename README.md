@@ -109,16 +109,26 @@ Authenticated web endpoints use the PhishShield session cookie. Gmail analysis u
 | `POST` | `/api/v1/analyze-eml` | Analyze an uploaded `.eml` file |
 | `POST` | `/api/v1/analyze-text` | Analyze submitted email text |
 | `POST` | `/api/integrations/gmail/connect` | Create a Gmail connection token |
-| `POST` | `/api/integrations/gmail/revoke` | Revoke Gmail connections for the current account |
+| `POST` | `/api/integrations/gmail/revoke` | Revoke all Gmail connections for the current account (session cookie) |
+| `GET` | `/api/integrations/gmail/status` | Check whether a Gmail connection token is still valid (bearer token) |
+| `POST` | `/api/integrations/gmail/disconnect` | Revoke the connection that presents the token (bearer token) |
 | `POST` | `/api/v1/analyze-gmail` | Analyze a Gmail message using a bearer connection token |
 | `GET` | `/api/intel/domain` | Query configured domain threat-intelligence sources |
 | `GET` / `POST` | `/api/admin/users` | List or create users (administrator only) |
 
 All API routes are rate-limited. See [`server.js`](./server.js) for request formats and implementation details.
 
+`POST /api/v1/analyze-gmail` accepts either the raw RFC 822 message (`{"raw": "..."}`) or the
+individual fields (`{"message": {"from", "to", "cc", "replyTo", "subject", "date", "body"}}`).
+The raw message is preferred because it carries the headers and attachments the scorer needs
+(Return-Path, Reply-To, Authentication-Results). Field values are sanitised, so a crafted field
+cannot inject additional headers.
+
 ## Project files
 
-- `server.js` — Express API, authentication, analysis, Gmail integration, and database setup.
+- `server.js` — Express API, authentication, Gmail integration, and database setup.
+- `lib/analysis.js` — Email analysis and scoring library (no database, no HTTP).
+- `tests/analysis.test.js` — Regression tests for the analysis library.
 - `index.html` — Web dashboard and frontend.
 - `db/schema.sql` — PostgreSQL schema.
 - `gmail-addon/Code.gs` — Google Apps Script Gmail add-on.
@@ -128,8 +138,10 @@ All API routes are rate-limited. See [`server.js`](./server.js) for request form
 
 ## Validation
 
-The GitHub Actions workflow checks the server JavaScript syntax on pushes to `main` and `fullstack` and pull requests targeting `main`.
+The GitHub Actions workflow checks the server JavaScript syntax and runs the analysis test suite
+on pushes to `main` and `fullstack` and pull requests targeting `main`.
 
 ```bash
 node --check server.js
+node --test tests/
 ```

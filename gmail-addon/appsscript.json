@@ -3,23 +3,42 @@
   "dependencies": {},
   "exceptionLogging": "STACKDRIVER",
   "runtimeVersion": "V8",
+
   "oauthScopes": [
     "https://www.googleapis.com/auth/gmail.addons.execute",
-    "https://www.googleapis.com/auth/gmail.addons.current.message.readonly"
+    "https://www.googleapis.com/auth/gmail.addons.current.message.readonly",
+    "https://www.googleapis.com/auth/script.external_request"
   ],
+
+  "urlFetchWhitelist": [
+    "https://phishshield-app.onrender.com/"
+  ],
+
   "addOns": {
     "common": {
       "name": "PhishShield",
+
       "logoUrl": "https://phishshield-app.onrender.com/phishshield-logo.png",
+
       "layoutProperties": {
         "primaryColor": "#2563eb",
         "secondaryColor": "#1e40af"
       },
+
+      "openLinkUrlPrefixes": [
+        "https://phishshield-app.onrender.com/"
+      ],
+
       "homepageTrigger": {
         "runFunction": "buildHomeCard"
       }
     },
+
     "gmail": {
+      "homepageTrigger": {
+        "runFunction": "buildHomeCard"
+      },
+
       "contextualTriggers": [
         {
           "unconditional": {},

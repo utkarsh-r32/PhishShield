@@ -70,6 +70,10 @@ app.use(helmet({
     }
   }
 }));
+// The Gmail add-on may forward the full raw message (headers + attachments),
+// which is larger than the default JSON limit. This parser has to run
+// before the global one so the body is parsed with the larger limit.
+app.use('/api/v1/analyze-gmail', express.json({ limit: '10mb' }));
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 
@@ -118,101 +122,16 @@ async function audit(userId, action, req, metadata = {}) {
   } catch (e) { console.error('Audit log error:', e.message); }
 }
 
-function domainOf(value) {
-  const m = String(value || '').match(/@([a-zA-Z0-9.-]+)/);
-  return m ? m[1].toLowerCase().replace(/>.*$/, '') : '';
-}
-function isIp(domain) {
-  return /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(domain);
-}
+// ============================================================
+// Email analysis (lib/analysis.js)
+// ============================================================
 
-function analyzeParsedEmail(parsed, rawBuffer) {
-  const headers = {};
-  for (const [key, value] of parsed.headers.entries()) {
-    headers[key.toLowerCase()] = typeof value === 'string' ? value : JSON.stringify(value);
-  }
-
-  const from = parsed.from?.text || headers.from || 'Unknown Sender';
-  const to = parsed.to?.text || headers.to || 'Unknown Recipient';
-  const cc = parsed.cc?.text || headers.cc || 'None';
-  const subject = parsed.subject || headers.subject || '(No Subject)';
-  const date = parsed.date?.toISOString?.() || headers.date || 'Unknown Date';
-  const replyTo = parsed.replyTo?.text || headers['reply-to'] || 'Not specified';
-  const returnPath = headers['return-path'] || 'Not specified';
-  const messageId = parsed.messageId || headers['message-id'] || 'Not specified';
-  const authResults = headers['authentication-results'] || headers['received-spf'] || '';
-
-  const fromDomain = domainOf(from);
-  const returnPathDomain = domainOf(returnPath);
-  const replyToDomain = domainOf(replyTo);
-  const authLower = authResults.toLowerCase();
-
-  const spfStatus = authLower.includes('spf=pass') ? 'PASS' : authLower.includes('spf=fail') ? 'FAIL' : authLower.includes('spf=softfail') ? 'SOFTFAIL' : 'UNKNOWN';
-  const dkimStatus = authLower.includes('dkim=pass') ? 'PASS' : authLower.includes('dkim=fail') ? 'FAIL' : 'UNKNOWN';
-  const dmarcStatus = authLower.includes('dmarc=pass') ? 'PASS' : authLower.includes('dmarc=fail') ? 'FAIL' : 'UNKNOWN';
-
-  const cleanText = String(parsed.text || parsed.html || '').replace(/<[^>]+>/g, ' ');
-  const urls = Array.from(new Set((cleanText.match(/https?:\/\/[^\s<>"'\)]+/g) || []))).map(url => {
-    let domain = '';
-    try { domain = new URL(url).hostname; } catch { domain = 'invalid-url'; }
-    const isTyposquat = /paypa1|micros0ft|cornpany|g00gle|sec-login|verify-account|bank-update/i.test(domain);
-    const suspiciousTLD = /\.(xyz|top|work|click|tk|gq|ml|club|info)$/i.test(domain);
-    return { url, domain, isIP: isIp(domain), isTyposquat, isSuspiciousTLD: suspiciousTLD, riskFlag: isIp(domain) || isTyposquat || suspiciousTLD };
-  });
-
-  const attachments = (parsed.attachments || []).map(att => {
-    const buffer = Buffer.isBuffer(att.content) ? att.content : Buffer.from(att.content || '');
-    const extension = path.extname(att.filename || '').replace('.', '').toLowerCase();
-    const dangerous = ['exe','scr','vbs','js','bat','cmd','ps1','jar','iso','xlsm','dll','com','msi'].includes(extension);
-    return {
-      name: att.filename || 'unnamed', extension,
-      size: (buffer.length / 1024).toFixed(1) + ' KB',
-      isExecutable: dangerous,
-      sha256: sha256(buffer), sha1: sha1(buffer), md5: md5(buffer),
-      contentType: att.contentType || 'application/octet-stream'
-    };
-  });
-
-  const urgentKeywords = ['urgent','suspended','immediately','24 hours','action required','unauthorized','wire transfer','gift card','verify account','frozen','login attempt'];
-  const lowerText = cleanText.toLowerCase();
-  const detectedKeywords = urgentKeywords.filter(kw => lowerText.includes(kw));
-
-  let score = 0;
-  const factors = [];
-  const add = (points, category, title, desc) => {
-    score += points;
-    factors.push({ points, category, title, desc });
-  };
-
-  if (fromDomain && returnPathDomain && fromDomain !== returnPathDomain)
-    add(20, 'Header Mismatch', 'From & Return-Path Domain Mismatch', 'The visible sender domain "' + fromDomain + '" differs from the Return-Path domain "' + returnPathDomain + '".');
-  if (fromDomain && replyToDomain && replyToDomain !== 'not specified' && !replyToDomain.includes(fromDomain))
-    add(15, 'Header Mismatch', 'Reply-To Address Mismatch', 'Replies go to "' + replyToDomain + '", which differs from the displayed sender domain.');
-  if (spfStatus === 'FAIL') add(20, 'Authentication', 'SPF Authentication Failed', 'The Authentication-Results header reports SPF failure.');
-  else if (spfStatus === 'SOFTFAIL') add(10, 'Authentication', 'SPF SoftFail', 'The Authentication-Results header reports SPF softfail.');
-  if (dkimStatus === 'FAIL') add(15, 'Authentication', 'DKIM Signature Failed', 'The Authentication-Results header reports DKIM failure.');
-  if (dmarcStatus === 'FAIL') add(20, 'Authentication', 'DMARC Alignment Failed', 'The Authentication-Results header reports DMARC failure.');
-  const typos = urls.filter(u => u.isTyposquat);
-  if (typos.length) add(25, 'Suspicious Links', 'Typosquatted / Brand Impersonation Domain', 'Detected lookalike domain(s): ' + typos.map(u => u.domain).join(', ') + '.');
-  const ips = urls.filter(u => u.isIP);
-  if (ips.length) add(20, 'Suspicious Links', 'Raw IP Address Hyperlink', 'Detected direct IP hyperlink(s): ' + ips.map(u => u.domain).join(', ') + '.');
-  if (detectedKeywords.length) add(Math.min(20, detectedKeywords.length * 5), 'Content Analysis', 'Urgent & Pressure Language Triggered', 'Found social-engineering indicators: ' + detectedKeywords.join(', ') + '.');
-  const dangerous = attachments.filter(a => a.isExecutable);
-  if (dangerous.length) add(30, 'Attachments', 'Potentially Harmful Attachment Extension', 'High-risk attachment(s): ' + dangerous.map(a => a.name).join(', ') + '.');
-
-  const finalScore = Math.min(100, Math.max(0, score));
-  const riskCategory = finalScore >= 75 ? 'CRITICAL' : finalScore >= 50 ? 'HIGH RISK' : finalScore >= 25 ? 'SUSPICIOUS' : 'SAFE';
-
-  return {
-    id: crypto.randomUUID(), timestamp: new Date().toISOString(), filename: null,
-    headers: { from, to, cc, subject, date, replyTo, returnPath, messageId, authResults },
-    auth: { spfStatus, dkimStatus, dmarcStatus, fromDomain, returnPathDomain, replyToDomain },
-    content: { cleanText: cleanText.slice(0, 50000) },
-    urls, attachments,
-    scoring: { score: finalScore, riskCategory, factors },
-    rawSize: rawBuffer.length
-  };
-}
+// The analysis logic lives in its own module so it can be unit tested
+// without booting the API and so it is never reachable over HTTP.
+const {
+  analyzeParsedEmail,
+  buildRawEmailFromFields
+} = require('./lib/analysis.js');
 
 async function ensureDatabase() {
   if (!process.env.DATABASE_URL) {
@@ -374,6 +293,46 @@ app.post('/api/integrations/gmail/revoke', authRequired, async (req, res) => {
   }
 });
 
+// Report whether a Gmail connection token is still usable.
+// The add-on uses this instead of assuming that a stored token is valid.
+app.get('/api/integrations/gmail/status', authenticateGmailConnection, async (req, res) => {
+  res.json({
+    connected: true,
+    email: req.gmailUser.email,
+    connectionId: req.gmailUser.connectionId
+  });
+});
+
+// Revoke only the connection that presented the token. The add-on holds no
+// session cookie, so it cannot use the cookie authenticated route above.
+app.post('/api/integrations/gmail/disconnect', authenticateGmailConnection, async (req, res) => {
+  try {
+
+    await pool.query(
+      `UPDATE gmail_connections
+       SET revoked_at = NOW()
+       WHERE id = $1
+       AND revoked_at IS NULL`,
+      [req.gmailUser.connectionId]
+    );
+
+    await audit(
+      req.gmailUser.id,
+      'GMAIL_INTEGRATION_DISCONNECTED',
+      req,
+      { connectionId: req.gmailUser.connectionId }
+    );
+
+    res.json({ success: true });
+
+  } catch (e) {
+    console.error('Gmail disconnect error:', e);
+    res.status(500).json({
+      error: 'Failed to revoke Gmail integration'
+    });
+  }
+});
+
 
 // Validate a Gmail connection token.
 async function authenticateGmailConnection(req, res, next) {
@@ -462,50 +421,71 @@ app.post(
 
     try {
 
-      const message =
-        req.body?.message || {};
+      /*
+       * Preferred path: the add-on forwards the raw RFC 822 message, so the
+       * scorer sees the real headers (Return-Path, Reply-To,
+       * Authentication-Results) and any attachments.
+       */
+      const rawInput =
+        typeof req.body?.raw === 'string'
+          ? req.body.raw
+          : '';
 
-      const from =
-        String(message.from || '').trim();
+      let rawBuffer;
 
-      const to =
-        String(message.to || '').trim();
+      if (rawInput) {
 
-      const cc =
-        String(message.cc || '').trim();
+        if (Buffer.byteLength(rawInput, 'utf8') > 10 * 1024 * 1024) {
+          return res.status(413).json({
+            error: 'Gmail message is too large to analyze'
+          });
+        }
 
-      const subject =
-        String(message.subject || '').trim();
+        rawBuffer = Buffer.from(rawInput, 'utf8');
 
-      const date =
-        String(message.date || '').trim();
+      } else {
 
-      const body =
-        String(message.body || '');
+        /*
+         * Fallback: rebuild the message from the individual fields the add-on
+         * provides. Every header value is sanitised first, so a crafted field
+         * can no longer inject additional headers through CRLF sequences.
+         */
+        const message =
+          req.body?.message || {};
 
-      if (!from && !subject && !body) {
-        return res.status(400).json({
-          error: 'No email content was provided'
+        const from =
+          String(message.from || '').trim();
+
+        const to =
+          String(message.to || '').trim();
+
+        const cc =
+          String(message.cc || '').trim();
+
+        const subject =
+          String(message.subject || '').trim();
+
+        const date =
+          String(message.date || '').trim();
+
+        const replyTo =
+          String(message.replyTo || '').trim();
+
+        const body =
+          String(message.body || '');
+
+        if (!from && !subject && !body) {
+          return res.status(400).json({
+            error: 'No email content was provided'
+          });
+        }
+
+        const rawEmail = buildRawEmailFromFields({
+          from, to, cc, subject, date, replyTo, body
         });
+
+        rawBuffer = Buffer.from(rawEmail, 'utf8');
       }
-
-      // Reconstruct a standard email message so that
-      // the existing mailparser-based analyzer can be reused.
-      const rawEmail = [
-        `From: ${from || 'Unknown Sender'}`,
-        `To: ${to || 'Unknown Recipient'}`,
-        cc ? `Cc: ${cc}` : '',
-        `Subject: ${subject || '(No Subject)'}`,
-        date ? `Date: ${date}` : '',
-        'Content-Type: text/plain; charset="UTF-8"',
-        '',
-        body
-      ]
-        .filter(Boolean)
-        .join('\r\n');
-
-      const rawBuffer =
-        Buffer.from(rawEmail, 'utf8');
 
       const parsed =
         await simpleParser(rawBuffer);
@@ -649,8 +629,40 @@ app.get('/api/intel/domain', authRequired, async (req, res) => {
   res.json(result);
 });
 
-app.use(express.static(path.join(__dirname)));
-app.get(/.*/, (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+// ============================================================
+// Static assets
+// ============================================================
+
+// Only the files the application actually needs are served. Previously the
+// whole project directory was exposed, which published the server source,
+// the database schema, the add-on sources and the dependency tree (F-02).
+const PUBLIC_FILES = {
+  '/': 'index.html',
+  '/index.html': 'index.html',
+  '/phishshield-logo.png': 'phishshield-logo.png'
+};
+
+for (const [route, file] of Object.entries(PUBLIC_FILES)) {
+  app.get(route, (req, res) => {
+    res.sendFile(path.join(__dirname, file));
+  });
+}
+
+// Single page application fallback, but only for route-like paths. Anything
+// that looks like a file (server.js, db/schema.sql, package.json, .env,
+// Dockerfile, ...) is a 404, and unknown API routes answer with JSON instead
+// of the app shell.
+const SPA_ROUTE = /^\/[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*\/?$/;
+
+app.get(/.*/, (req, res) => {
+  if (req.path.startsWith('/api/')) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  if (path.extname(req.path) || !SPA_ROUTE.test(req.path)) {
+    return res.status(404).type('text/plain').send('Not found');
+  }
+  return res.sendFile(path.join(__dirname, 'index.html'));
+});
 app.use((err, req, res, next) => {
   console.error(err);
   res.status(500).json({ error: 'Internal server error' });
