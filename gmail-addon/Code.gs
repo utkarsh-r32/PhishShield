@@ -537,21 +537,24 @@ function saveConnectionToken(e) {
 
 
     /*
+    /*
      * Test the token before saving.
+     *
+     * The dedicated status endpoint is used instead of a test
+     * analysis: it validates the token without storing an empty
+     * investigation in the database.
      */
 
     const testResponse =
       UrlFetchApp.fetch(
 
         PHISHSHIELD_API +
-        '/api/v1/analyze-gmail',
+        '/api/integrations/gmail/status',
 
         {
 
-          method: 'post',
-
-          contentType:
-            'application/json',
+          method:
+            'get',
 
           headers: {
 
@@ -559,22 +562,6 @@ function saveConnectionToken(e) {
               'Bearer ' + token
 
           },
-
-          payload:
-            JSON.stringify({
-
-              message: {
-
-                subject: '',
-                from: '',
-                to: '',
-                cc: '',
-                date: '',
-                body: ''
-
-              }
-
-            }),
 
           muteHttpExceptions:
             true
@@ -600,16 +587,30 @@ function saveConnectionToken(e) {
     }
 
 
-    if (status >= 500) {
+    if (
+      status < 200 ||
+      status >= 300
+    ) {
+
+      if (status >= 500) {
+
+        return createErrorCard(
+          'PhishShield server is currently unavailable.'
+        );
+
+      }
+
 
       return createErrorCard(
 
-        'PhishShield server is currently unavailable.'
+        'The PhishShield server could not validate ' +
+        'the token (HTTP ' +
+        status +
+        ').'
 
       );
 
     }
-
 
     setStoredToken(token);
 
