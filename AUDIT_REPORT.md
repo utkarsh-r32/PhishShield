@@ -635,6 +635,23 @@ instead of a misleading `0 / 100` (1).
 | Category | SAFE | HIGH RISK |
 | Factors | spoofed-sender only | phishing hostname + high-risk TLD + urgent language |
 
+### Live deployment verification (production, `phishshield-app.onrender.com`)
+
+Commits `4dd92ad` and `278181d` on branch `fullstack`; GitHub Actions CI **green on both**
+(the workflow now runs `node --test tests/`). Render redeployed automatically. Verified against
+the live service after the deploy:
+
+| Check | Result |
+| --- | --- |
+| `GET /health` | 200 `{"status":"HEALTHY","database":"connected"}` |
+| `GET /server.js`, `/db/schema.sql`, `/package.json`, `/node_modules/express/package.json`, `/.env`, `/Dockerfile`, `/lib/analysis.js`, `/gmail-addon/Code.gs`, `/tests/analysis.test.js`, `/render.yaml` | **404** for all ten (F-02 closed in production) |
+| `GET /` and `GET /phishshield-logo.png` | 200 (the app still loads) |
+| `GET /api/nope` | 404 `{"error":"Not found"}` (JSON, not the app shell) |
+| `GET /api/integrations/gmail/status` | 401 `{"error":"Gmail connection token required"}` — new route live |
+| `POST /api/integrations/gmail/disconnect` | 401 `{"error":"Gmail connection token required"}` — new route live |
+| `POST /api/integrations/gmail/revoke` | 401 `{"error":"Authentication required"}` — old cookie route still live |
+| `POST /api/v1/analyze-gmail` without a token | 401 (bearer auth enforced) |
+
 ### Still open after this batch
 
 - **F-03 / F-20** (UI wired to mocks, duplicate scorer) and **Batch C** need an owner decision.
@@ -642,3 +659,7 @@ instead of a misleading `0 / 100` (1).
   unapplied.
 - The 7 investigation rows left in production by the audit probes still need direct database access
   to purge (F-14).
+- The Gmail add-on in Apps Script still runs the **old** code until it is re-deployed: the new
+  `Code.gs` (raw-message forwarding, bearer disconnect, token validation, full findings list) is
+  committed in the repository but the live test deployment has to be updated in the Apps Script
+  editor, which requires the owner's Google session.
