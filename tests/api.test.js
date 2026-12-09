@@ -83,6 +83,16 @@ const PHISH_RAW = [
 test.before(async () => {
   pool = new Pool({ connectionString: DATABASE_URL });
 
+  /*
+   * The schema is applied here, before the cleanup and before the server is
+   * started. The schema is idempotent, so it does not matter whether the
+   * database is empty or already carries the tables. Without this, the
+   * cleanup below failed on a fresh database, because the tables only
+   * existed after the server had created them.
+   */
+  const schema = fs.readFileSync(path.join(__dirname, '..', 'db', 'schema.sql'), 'utf8');
+  await pool.query(schema);
+
   // Start from a clean slate for the accounts this suite uses.
   await pool.query("DELETE FROM investigations WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'apitest-%')");
   await pool.query("DELETE FROM gmail_connections WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'apitest-%')");
@@ -111,10 +121,10 @@ test.before(async () => {
     if (process.env.TEST_VERBOSE) process.stdout.write('[server] ' + d);
   });
   server.stderr.on('data', d => {
-    if (process.env.TEST_VERBOSE) process.stderr.write('[server] ' + d);
+    if (process.env.TEST_VERBOSE) process.stdout.write('[server] ' + d);
   });
 
-  // wait for the port
+  // Wait until the service answers.
   const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
     try {
@@ -129,9 +139,13 @@ test.before(async () => {
 test.after(async () => {
   if (server) server.kill();
   if (pool) {
-    await pool.query("DELETE FROM investigations WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'apitest-%')");
-    await pool.query("DELETE FROM gmail_connections WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'apitest-%')");
-    await pool.query("DELETE FROM users WHERE email LIKE 'apitest-%'");
+    try {
+      await pool.query("DELETE FROM investigations WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'apitest-%')");
+      await pool.query("DELETE FROM gmail_connections WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'apitest-%')");
+      await pool.query("DELETE FROM users WHERE email LIKE 'apitest-%'");
+    } catch (e) {
+      console.error('The cleanup of the test accounts failed:', e.message);
+    }
     await pool.end();
   }
 });
