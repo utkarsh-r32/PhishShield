@@ -1,0 +1,13 @@
+# The vendored third party files and the compiled dashboard are byte exact
+# artefacts: their SHA-256 is recorded and verified in CI. Git must never
+# rewrite their line endings, or the checksum of the file in the working
+# tree would no longer be the checksum of the file in the repository.
+assets/vendor/** -text
+assets/dashboard.js -text
+
+# npm writes the lockfile with LF and compares it byte for byte.
+package-lock.json -text
+
+# The dashboard source is compiled with normalised line endings, so the
+# result does not depend on how the file was checked out.
+dashboard/app.jsx text eol=lf
