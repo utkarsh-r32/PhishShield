@@ -16,11 +16,36 @@ const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
 const NODE_ENV = process.env.NODE_ENV || 'development';
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
 const COOKIE_SECURE = process.env.COOKIE_SECURE === 'true';
 
-if (NODE_ENV === 'production' && JWT_SECRET === 'dev-only-change-me') {
-  throw new Error('JWT_SECRET must be configured in production');
+/*
+ * The signing secret must never be a well known constant: anybody who knows
+ * it can mint a session for any account. In production a missing secret is
+ * fatal, in development an ephemeral one is generated so that a forgotten
+ * configuration cannot be exploited either.
+ */
+const JWT_SECRET = resolveJwtSecret();
+
+function resolveJwtSecret() {
+  const configured = String(process.env.JWT_SECRET || '').trim();
+
+  if (configured) {
+    if (configured.length < 16) {
+      throw new Error('JWT_SECRET must be at least 16 characters long');
+    }
+    return configured;
+  }
+
+  if (NODE_ENV === 'production') {
+    throw new Error('JWT_SECRET must be configured in production');
+  }
+
+  const ephemeral = crypto.randomBytes(32).toString('hex');
+  console.warn(
+    'JWT_SECRET is not set: an ephemeral development secret was generated. ' +
+    'All sessions end when the server restarts.'
+  );
+  return ephemeral;
 }
 
 const pool = new Pool({
@@ -77,8 +102,15 @@ app.use('/api/v1/analyze-gmail', express.json({ limit: '10mb' }));
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 
-const apiLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 120, standardHeaders: 'draft-8', legacyHeaders: false });
-const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false });
+/*
+ * The limits can be raised for a deployment that sits behind another rate
+ * limiter, and raised for the test suite.
+ */
+const API_RATE_LIMIT = Number(process.env.RATE_LIMIT_MAX || 120);
+const AUTH_RATE_LIMIT = Number(process.env.AUTH_RATE_LIMIT_MAX || 20);
+
+const apiLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: API_RATE_LIMIT, standardHeaders: 'draft-8', legacyHeaders: false });
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: AUTH_RATE_LIMIT, standardHeaders: 'draft-8', legacyHeaders: false });
 app.use('/api/', apiLimiter);
 
 function hash(buffer, algorithm) { return crypto.createHash(algorithm).update(buffer).digest('hex'); }
@@ -86,8 +118,20 @@ function sha256(buffer) { return hash(buffer, 'sha256'); }
 function sha1(buffer) { return hash(buffer, 'sha1'); }
 function md5(buffer) { return hash(buffer, 'md5'); }
 
-function signToken(user) {
-  return jwt.sign({ sub: user.id, email: user.email, role: user.role, name: user.name }, JWT_SECRET, { expiresIn: '8h' });
+function signToken(user, sessionVersion) {
+  return jwt.sign(
+    {
+      sub: user.id,
+      email: user.email,
+      role: user.role,
+      name: user.name,
+      // The session version lets a logout invalidate every token that was
+      // issued for the account before it.
+      sv: Number(sessionVersion || 0)
+    },
+    JWT_SECRET,
+    { expiresIn: '8h' }
+  );
 }
 
 function setAuthCookie(res, token) {
@@ -97,14 +141,58 @@ function setAuthCookie(res, token) {
   });
 }
 
-function authRequired(req, res, next) {
+/*
+ * Every request re-reads the account from the database, so that a logout, a
+ * deactivation or a role change takes effect immediately instead of when the
+ * token happens to expire.
+ */
+async function authRequired(req, res, next) {
   try {
     const token = req.cookies.phishshield_token;
     if (!token) return res.status(401).json({ error: 'Authentication required' });
-    req.user = jwt.verify(token, JWT_SECRET);
+
+    let payload;
+    try {
+      payload = jwt.verify(token, JWT_SECRET);
+    } catch {
+      return res.status(401).json({ error: 'Invalid or expired session' });
+    }
+
+    if (!process.env.DATABASE_URL) {
+      return res.status(503).json({ error: 'Authentication is unavailable while the database is offline' });
+    }
+
+    const { rows } = await pool.query(
+      'SELECT id,name,email,role,is_active,session_version FROM users WHERE id=$1',
+      [payload.sub]
+    );
+
+    const user = rows[0];
+
+    if (!user) {
+      return res.status(401).json({ error: 'Account no longer exists' });
+    }
+
+    if (!user.is_active) {
+      return res.status(401).json({ error: 'This account has been deactivated' });
+    }
+
+    if (Number(payload.sv || 0) !== Number(user.session_version)) {
+      return res.status(401).json({ error: 'Session was revoked, please sign in again' });
+    }
+
+    req.user = {
+      sub: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      sessionVersion: user.session_version
+    };
+
     next();
-  } catch {
-    return res.status(401).json({ error: 'Invalid or expired session' });
+  } catch (e) {
+    console.error('Authentication error:', e);
+    return res.status(500).json({ error: 'Authentication failed' });
   }
 }
 
@@ -157,12 +245,24 @@ async function ensureDatabase() {
 }
 
 app.get('/health', async (req, res) => {
+  /*
+   * The service is only healthy when the database is reachable. Reporting
+   * HEALTHY without a database sent traffic to an API that cannot do
+   * anything (F-11).
+   */
   let database = 'not-configured';
   if (process.env.DATABASE_URL) {
     try { await pool.query('SELECT 1'); database = 'connected'; }
     catch { database = 'error'; }
   }
-  res.json({ status: database === 'error' ? 'DEGRADED' : 'HEALTHY', database, timestamp: new Date().toISOString() });
+
+  const healthy = database === 'connected';
+
+  res.status(healthy ? 200 : 503).json({
+    status: healthy ? 'HEALTHY' : 'DEGRADED',
+    database,
+    timestamp: new Date().toISOString()
+  });
 });
 
 app.post('/api/auth/login', authLimiter, async (req, res) => {
@@ -172,11 +272,17 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
     if (!email || !password || !process.env.DATABASE_URL) return res.status(400).json({ error: 'Email, password and database configuration are required.' });
     const { rows } = await pool.query('SELECT * FROM users WHERE email=$1 AND is_active=true', [email]);
     if (!rows[0] || !(await bcrypt.compare(password, rows[0].password_hash))) return res.status(401).json({ error: 'Invalid email or password' });
-    const user = { id: rows[0].id, name: rows[0].name, email: rows[0].email, role: rows[0].role };
+    const user = {
+      id: rows[0].id,
+      name: rows[0].name,
+      email: rows[0].email,
+      role: rows[0].role,
+      sessionVersion: rows[0].session_version || 0
+    };
     await pool.query('UPDATE users SET last_login_at=NOW() WHERE id=$1', [user.id]);
     await audit(user.id, 'LOGIN', req);
-    setAuthCookie(res, signToken(user));
-    res.json({ user });
+    setAuthCookie(res, signToken(user, user.sessionVersion));
+    res.json({ user: { id: user.id, name: user.name, email: user.email, role: user.role } });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: 'Login failed' });
@@ -184,6 +290,15 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
 });
 
 app.post('/api/auth/logout', authRequired, async (req, res) => {
+  /*
+   * The session version is incremented, which invalidates every token that
+   * was issued for this account, including tokens that were copied out of
+   * the browser.
+   */
+  await pool.query(
+    'UPDATE users SET session_version = session_version + 1 WHERE id=$1',
+    [req.user.sub]
+  );
   await audit(req.user.sub, 'LOGOUT', req);
   res.clearCookie('phishshield_token', { httpOnly: true, secure: COOKIE_SECURE, sameSite: 'lax', path: '/' });
   res.json({ success: true });
@@ -198,8 +313,75 @@ app.get('/api/investigations', authRequired, async (req, res) => {
     'SELECT id,filename,subject,sender,recipient,risk_score,risk_category,result,created_at FROM investigations WHERE user_id=$1 ORDER BY created_at DESC LIMIT 200',
     [req.user.sub]
   );
-  res.json({ investigations: rows.map(r => ({ ...r.result, id: r.id, filename: r.filename, createdAt: r.created_at })) });
+  res.json({
+    investigations: rows.map(r => ({ ...r.result, id: r.id, filename: r.filename, createdAt: r.created_at })),
+    retentionDays: RETENTION_DAYS
+  });
 });
+
+/*
+ * Delete one investigation. The owner may delete their own investigations and
+ * an administrator may delete any of them (F-14: there was no deletion path
+ * at all, so the stored email bodies could only be removed by an administrator
+ * with direct database access).
+ */
+app.delete('/api/investigations/:id', authRequired, async (req, res) => {
+  const id = String(req.params.id || '');
+
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return res.status(400).json({ error: 'Invalid investigation id' });
+  }
+
+  try {
+    const { rows } = await pool.query(
+      'SELECT id,user_id FROM investigations WHERE id=$1',
+      [id]
+    );
+
+    const investigation = rows[0];
+
+    if (!investigation) {
+      return res.status(404).json({ error: 'Investigation not found' });
+    }
+
+    if (investigation.user_id !== req.user.sub && req.user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'This investigation belongs to another account' });
+    }
+
+    await pool.query('DELETE FROM investigations WHERE id=$1', [id]);
+
+    await audit(req.user.sub, 'DELETE_INVESTIGATION', req, { investigationId: id });
+
+    res.json({ success: true, id });
+  } catch (e) {
+    console.error('Delete investigation error:', e);
+    res.status(500).json({ error: 'Failed to delete the investigation' });
+  }
+});
+
+/*
+ * Retention: email bodies must not be kept forever. The window is
+ * configurable with INVESTIGATION_RETENTION_DAYS (default 90 days).
+ */
+const RETENTION_DAYS = Number(process.env.INVESTIGATION_RETENTION_DAYS || 90);
+
+async function pruneOldInvestigations() {
+  if (!Number.isFinite(RETENTION_DAYS) || RETENTION_DAYS <= 0) return;
+
+  try {
+    const { rowCount } = await pool.query(
+      "DELETE FROM investigations WHERE created_at < NOW() - ($1::int * INTERVAL '1 day')",
+      [RETENTION_DAYS]
+    );
+    if (rowCount) {
+      console.log(
+        'Retention: removed ' + rowCount + ' investigation(s) older than ' + RETENTION_DAYS + ' days'
+      );
+    }
+  } catch (e) {
+    console.error('Retention cleanup failed:', e.message);
+  }
+}
 
 async function saveInvestigation(req, result, filename) {
   await pool.query(
@@ -601,6 +783,90 @@ app.post('/api/admin/users', authRequired, adminRequired, async (req, res) => {
   }
 });
 
+/*
+ * Update an account: deactivate or reactivate it, or change its role.
+ *
+ * Deactivating an account also invalidates its sessions and revokes its
+ * Gmail connections, so access is gone immediately and not when the token
+ * happens to expire.
+ */
+app.patch('/api/admin/users/:id', authRequired, adminRequired, async (req, res) => {
+  const id = String(req.params.id || '');
+
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return res.status(400).json({ error: 'Invalid user id' });
+  }
+
+  const wantsActive = req.body.is_active;
+  const wantsRole = req.body.role;
+
+  if (wantsActive !== undefined && typeof wantsActive !== 'boolean') {
+    return res.status(400).json({ error: 'is_active must be a boolean' });
+  }
+
+  if (wantsRole !== undefined && wantsRole !== 'ADMIN' && wantsRole !== 'ANALYST') {
+    return res.status(400).json({ error: 'role must be ADMIN or ANALYST' });
+  }
+
+  if (wantsActive === undefined && wantsRole === undefined) {
+    return res.status(400).json({ error: 'Nothing to update' });
+  }
+
+  try {
+    const { rows } = await pool.query(
+      'SELECT id,email,role,is_active FROM users WHERE id=$1',
+      [id]
+    );
+
+    const user = rows[0];
+
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    if (user.id === req.user.sub) {
+      return res.status(400).json({ error: 'An administrator cannot change their own account here' });
+    }
+
+    const isActive = wantsActive === undefined ? user.is_active : wantsActive;
+    const role = wantsRole === undefined ? user.role : wantsRole;
+
+    await pool.query(
+      'UPDATE users SET is_active=$1, role=$2 WHERE id=$3',
+      [isActive, role, id]
+    );
+
+    /*
+     * A change of permissions invalidates the sessions of that account.
+     */
+    await pool.query(
+      'UPDATE users SET session_version = session_version + 1 WHERE id=$1',
+      [id]
+    );
+
+    if (!isActive) {
+      await pool.query(
+        'UPDATE gmail_connections SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL',
+        [id]
+      );
+    }
+
+    await audit(req.user.sub, 'UPDATE_USER', req, {
+      userId: id,
+      isActive,
+      role
+    });
+
+    res.json({
+      success: true,
+      user: { id: user.id, email: user.email, role, is_active: isActive }
+    });
+  } catch (e) {
+    console.error('Update user error:', e);
+    res.status(500).json({ error: 'Failed to update the user' });
+  }
+});
+
 app.get('/api/intel/domain', authRequired, async (req, res) => {
   const domain = String(req.query.domain || '').trim().toLowerCase();
   if (!domain || !/^[a-z0-9.-]+$/i.test(domain)) return res.status(400).json({ error: 'Valid domain required' });
@@ -664,11 +930,41 @@ app.get(/.*/, (req, res) => {
   return res.sendFile(path.join(__dirname, 'index.html'));
 });
 app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+
+  /*
+   * Client errors must not be reported as server errors: a malformed body,
+   * an oversized body or an oversized upload are the caller's fault and are
+   * answered with 400/413 (F-10).
+   */
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Malformed JSON body' });
+  }
+
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Request body is too large' });
+  }
+
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({ error: 'The uploaded file is too large (maximum 10 MB)' });
+  }
+
+  if (err.code === 'LIMIT_UNEXPECTED_FILE' || err.code === 'LIMIT_FILE_COUNT') {
+    return res.status(400).json({ error: 'Unexpected file field' });
+  }
+
+  if (err.type === 'charset.unsupported' || err.type === 'encoding.unsupported') {
+    return res.status(400).json({ error: 'Unsupported request encoding' });
+  }
+
   console.error(err);
   res.status(500).json({ error: 'Internal server error' });
 });
 
 ensureDatabase().then(() => {
+  pruneOldInvestigations();
+  // The retention window is enforced once a day.
+  setInterval(pruneOldInvestigations, 24 * 60 * 60 * 1000).unref();
   app.listen(PORT, HOST, () => console.log('PhishShield server listening on ' + HOST + ':' + PORT));
 }).catch(err => {
   console.error('Database initialization failed:', err);

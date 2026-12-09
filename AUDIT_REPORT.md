@@ -560,6 +560,74 @@ analysis failed. The token is only proven at `saveConnectionToken` time and on t
 
 ---
 
+## Appendix — Batch B + D applied (2026-12-09)
+
+### Batch B — authentication lifecycle (F-07, F-08)
+
+| Problem | Fix |
+| --- | --- |
+| The JWT was only signature-checked, so it survived logout, account deactivation and demotion | `authRequired` now re-reads the account on **every** request: a deactivated account is rejected ("This account has been deactivated"), and the role comes from the database, so a demotion takes effect at once |
+| A logout only cleared the cookie, so a copied token stayed usable for 8 hours | The `users` table has a `session_version` column that is carried in the JWT (`sv`). Logging out increments it, which invalidates **every** token that was issued for the account, on every device |
+| A role change or deactivation left old sessions alive | `PATCH /api/admin/users/:id` (activate/deactivate/role) increments the session version and revokes the Gmail connections of a deactivated account |
+| The signing secret defaulted to the well known `dev-only-change-me` | A missing `JWT_SECRET` is fatal in production and generates an **ephemeral random** secret in development, so no session can be forged with a constant. A secret shorter than 16 characters is refused |
+
+New column, added idempotently so that the deployed database is upgraded on the next boot:
+
+```sql
+ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0;
+```
+
+### Batch D — robustness, retention and tests (F-10, F-11, F-12, F-14)
+
+- **Error semantics** — the error handler now maps client errors correctly: a malformed JSON body
+  is **400**, an oversized body or upload is **413**, an unexpected file field is **400**; only a
+  genuine server fault is a 500. Unknown `/api/*` paths already answer with a JSON 404.
+- **Honest health** — `/health` reports `HEALTHY` only when the database answers, otherwise
+  `DEGRADED` with **503**. It no longer claims to be healthy without a database.
+- **Deletion path** — `DELETE /api/investigations/:id` lets the owner delete an investigation and
+  lets an administrator delete any of them; a foreign account gets 403.
+- **Retention** — `INVESTIGATION_RETENTION_DAYS` (default 90) removes old investigations, including
+  the stored email bodies, on boot and once a day.
+- **Rate limits are configurable** — `RATE_LIMIT_MAX` (120) and `AUTH_RATE_LIMIT_MAX` (20).
+- **Tests** — `tests/api.test.js` (19 integration tests: authentication, session lifecycle, RBAC,
+  ownership, the Gmail token lifecycle, header-injection resistance, error semantics and the scoring
+  goldens) and `tests/ratelimit.test.js` (1 test) were added, together with
+  `tests/check-dashboard.mjs`, which parses the inline dashboard script (120,711 characters of JSX)
+  so a broken dashboard fails the build. CI now runs a PostgreSQL service container, `npm ci`, the
+  syntax checks, the dashboard check, all three test suites and `npm audit --audit-level=high`.
+
+### Verification (executed)
+
+| Suite | Result |
+| --- | --- |
+| `node --test tests/` (analysis unit tests) | 18/18 pass |
+| `node --test tests/api.test.js` (integration) | 19/19 pass |
+| `node --test tests/ratelimit.test.js` | 1/1 pass |
+| `node tests/check-dashboard.mjs` | 2 blocks, 0 failed |
+| `verify-batch-af.mjs` (API battery) | 29/29 pass |
+| `audit-db.mjs` (the **original** audit harness, from a clean account state) | **27/29 pass** — the two remaining lines are the `VULN-CONFIRMED` entries for the **old** add-on disconnect path, which only changes when the Apps Script add-on is redeployed |
+
+The original harness confirms the three checks that used to fail or pass for the wrong reason:
+
+```
+PASS  token reuse after logout: expected=401 actual=401 — logout=200 meAfter=401
+PASS  deactivated user old JWT still works?: expected=401 actual=me=401 login=401 — me=This account has been deactivated
+PASS  demoted admin old JWT still ADMIN?: expected=403 actual=403 — users=Administrator role required
+```
+
+### Still open after this batch
+
+- The Gmail add-on in Apps Script still runs the **old** code until it is re-deployed (F-04/F-21/F-22/F-23
+  are fixed on the server side, but the add-on has to send the raw message and use the new
+  disconnect endpoint).
+- F-03/F-20 (the dashboard is still the mocked one) — Batch C.
+- F-09/F-13/F-16–F-18 — Batch E.
+- The investigation rows left in production by the audit probes can now be deleted through the API
+  (`DELETE /api/investigations/:id`) once an account is signed in; no manual database access is
+  needed any more.
+
+---
+
 ## Appendix — Batch A + F applied (2026-12-09)
 
 Commit `64cbe6e` (branch `fullstack`) closes **F-02, F-04, F-05, F-06, F-21, F-22, F-23**.

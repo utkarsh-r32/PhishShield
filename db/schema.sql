@@ -5,9 +5,17 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   role VARCHAR(20) NOT NULL DEFAULT 'ANALYST' CHECK (role IN ('ADMIN','ANALYST')),
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  -- Bumped whenever every session of the account must be invalidated
+  -- (logout, password change, deactivation). The value is carried in the
+  -- JWT, so an older token stops working immediately.
+  session_version INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   last_login_at TIMESTAMPTZ
 );
+
+-- The users table already exists on deployed databases, so the new column is
+-- added separately. Both statements are idempotent.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS investigations (
   id UUID PRIMARY KEY,

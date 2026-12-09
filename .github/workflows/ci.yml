@@ -9,12 +9,52 @@ on:
 jobs:
   validate:
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: phishshield_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://postgres:password@localhost:55432/phishshield_test
+      JWT_SECRET: ci-secret-0123456789abcdef
+      NODE_ENV: test
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm install
-      - run: node --check server.js
-      - run: node --check lib/analysis.js
-      - run: node --test tests/
+          cache: npm
+
+      - run: npm ci
+
+      - name: Check the JavaScript syntax
+        run: |
+          node --check server.js
+          node --check lib/analysis.js
+          node --check tests/analysis.test.js
+          node --check tests/api.test.js
+
+      - name: Check that the dashboard script parses
+        run: node tests/check-dashboard.mjs
+
+      - name: Run the analysis unit tests
+        run: node --test tests/analysis.test.js
+
+      - name: Run the API integration tests
+        run: node --test tests/api.test.js tests/ratelimit.test.js
+
+      - name: Dependency audit (high and critical only)
+        run: npm audit --audit-level=high
