@@ -23,11 +23,19 @@ export function buildDashboard() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const version = String(pkg.version || '0.0.0');
 
-  const result = babel.transformFileSync(SOURCE, {
+  /*
+   * The line endings are normalised before the source is compiled, so that
+   * the result is the same on every platform and the compiled file can be
+   * compared byte for byte in CI.
+   */
+  const source = fs.readFileSync(SOURCE, 'utf8').replace(/\r\n/g, '\n');
+
+  const result = babel.transformSync(source, {
     cwd: ROOT,
     root: ROOT,
     configFile: path.join(ROOT, 'babel.config.json'),
     babelrc: false,
+    filename: 'app.jsx',
     sourceType: 'script'
   });
 
