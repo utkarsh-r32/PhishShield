@@ -218,6 +218,7 @@ with a 401.
 | 7 Dependencies/deploy/CI | `npm audit` (6 vulns), clean-room `npm ci` + boot, Dockerfile/render/CI review, JSX parse | F-09/F-12/F-17 confirmed; clean-room install/boot passes on Node 26 |
 | 8 Report | This file | — |
 | 9 Remediation | Batches A+F, B+D, C and E applied, each with its own appendix below | F-01 … F-23 addressed; the live add-on redeploy and the two threat-intelligence keys remain with the owner |
+| 10 CI correction | The GitHub Actions history was checked while verifying Batch E | The CI had been **red since `4dcfbbd`** because the integration suite cleaned up tables that did not exist yet on a fresh database. The suite now applies the schema itself; 24/24 pass on a fresh database (see the correction appendix) |
 
 ## Remediation batches — status
 
@@ -775,6 +776,64 @@ compiled 94 KB script that is cached by the browser.
 - The Docker build itself could not be executed: Docker is not installed on this machine. The
   Dockerfile and the `.dockerignore` were reviewed statically, and the image contents follow from
   them.
+
+---
+
+## Appendix — Correction: the CI had been failing since Batch D (2026-12-09)
+
+While verifying Batch E, the GitHub Actions history was checked and it turned out that **the CI was
+red on every commit since `4dcfbbd`** (the Batch B+D commit). The earlier statement that the CI was
+green after Batch B+D was wrong; the run had been failing and was not looked at.
+
+| Commit | Batch | CI |
+| --- | --- | --- |
+| `939543a` | E | failure |
+| `1996676` | E | failure |
+| `de1d4f7` | C | failure |
+| `4dcfbbd` | B + D | **failure** |
+| `86608da` | A + F | success |
+
+### Why it failed
+
+The job that failed was always **"Run the API integration tests"**, and it failed on a **fresh**
+database — which is exactly what the CI service container provides.
+
+The `before` hook of `tests/api.test.js` cleaned up the accounts of the suite **before** it started
+the server:
+
+```js
+pool = new Pool({ connectionString: DATABASE_URL });
+await pool.query("DELETE FROM investigations WHERE ...");   // <- the table does not exist yet
+await pool.query("DELETE FROM gmail_connections WHERE ...");
+await pool.query("DELETE FROM users WHERE ...");
+server = spawn(...);                                       // <- the server creates the schema here
+```
+
+On a database that already carried the tables (the situation on the audit machine, where the schema
+had been created by earlier runs) the suite passed, which is why the failure was not visible locally.
+On the fresh database of the CI the first `DELETE` threw `relation "investigations" does not exist`,
+the hook aborted, and every test in the file was reported as failed.
+
+### The fix
+
+The suite now applies `db/schema.sql` itself before the cleanup. The schema is idempotent
+(`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`), so it is
+applied whether the database is empty or already prepared. The cleanup then runs, and only then is
+the server started; the suite waits until `/health` answers before it begins. The `after` hook no
+longer fails the run when the cleanup cannot reach the tables.
+
+### Verification (executed)
+
+| Scenario | Result |
+| --- | --- |
+| A **freshly created** database (`phishshield_ci`), which is the CI situation | **24/24 pass** |
+| The same fresh database, run a second time | **24/24 pass** |
+| The populated database of the audit machine | **24/24 pass** |
+
+The lesson is recorded here on purpose: a test suite that is only ever run against a database that
+somebody else prepared cannot prove that a deployment can start from nothing. The service has to be
+able to create its own schema on a fresh database, and the test suite now exercises exactly that
+path.
 
 ---
 
