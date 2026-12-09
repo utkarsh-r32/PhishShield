@@ -516,6 +516,39 @@ app.post('/api/integrations/gmail/disconnect', authenticateGmailConnection, asyn
 });
 
 
+/*
+ * Report the Gmail connections of the signed in account.
+ *
+ * The dashboard has to show whether an add-on is connected. The connection
+ * token itself is only ever returned once, when it is created, so the
+ * dashboard cannot ask for it (F-03: the card used to show a hard coded
+ * state).
+ */
+app.get('/api/integrations/gmail/connections', authRequired, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, created_at, revoked_at
+         FROM gmail_connections
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT 50`,
+      [req.user.sub]
+    );
+
+    res.json({
+      connections: rows.map(r => ({
+        id: r.id,
+        createdAt: r.created_at,
+        revokedAt: r.revoked_at
+      })),
+      activeCount: rows.filter(r => !r.revoked_at).length
+    });
+  } catch (e) {
+    console.error('Gmail connections error:', e);
+    res.status(500).json({ error: 'Failed to load the Gmail connections' });
+  }
+});
+
 // Validate a Gmail connection token.
 async function authenticateGmailConnection(req, res, next) {
 
@@ -763,6 +796,48 @@ app.post('/api/v1/analyze-text', authRequired, async (req, res) => {
 app.get('/api/admin/users', authRequired, adminRequired, async (req, res) => {
   const { rows } = await pool.query('SELECT id,name,email,role,is_active,created_at,last_login_at FROM users ORDER BY created_at DESC');
   res.json({ users: rows });
+});
+
+/*
+ * The deployment files of this installation, served from disk.
+ *
+ * The dashboard used to show a hand written copy of the Dockerfile and of
+ * render.yaml. That copy did not match the repository and contradicted the
+ * real deployment (F-03). The files are read at request time, so the screen
+ * always shows what actually builds and runs the service.
+ */
+app.get('/api/admin/deployment-files', authRequired, adminRequired, async (req, res) => {
+  const read = async (name) => {
+    try {
+      return await fs.promises.readFile(path.join(__dirname, name), 'utf8');
+    } catch (e) {
+      console.error('Could not read ' + name + ':', e.message);
+      return null;
+    }
+  };
+
+  const [dockerfile, renderYaml, packageJson] = await Promise.all([
+    read('Dockerfile'),
+    read('render.yaml'),
+    read('package.json')
+  ]);
+
+  let scripts = null;
+  if (packageJson) {
+    try {
+      scripts = JSON.parse(packageJson).scripts || null;
+    } catch (e) {
+      scripts = null;
+    }
+  }
+
+  res.json({
+    files: [
+      { name: 'Dockerfile', content: dockerfile },
+      { name: 'render.yaml', content: renderYaml },
+      { name: 'package.json', content: packageJson ? JSON.stringify({ name: JSON.parse(packageJson).name, version: JSON.parse(packageJson).version, scripts }, null, 2) : null }
+    ]
+  });
 });
 
 app.post('/api/admin/users', authRequired, adminRequired, async (req, res) => {

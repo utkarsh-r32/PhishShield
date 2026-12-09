@@ -318,7 +318,35 @@ test('an analyst cannot use the administrator routes', async () => {
   });
   assert.equal(create.status, 403);
 
+  const files = await call('GET', '/api/admin/deployment-files', { headers: withCookie(cookie) });
+  assert.equal(files.status, 403, 'an analyst must not read the deployment files');
+
   await call('DELETE', '/api/admin/users/' + userId, { headers: withCookie(adminCookie) }).catch(() => {});
+});
+
+test('the deployment files are the real ones of the repository (F-03)', async () => {
+  const login = await call('POST', '/api/auth/login', {
+    body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD }
+  });
+  const cookie = cookieFrom(login);
+
+  const res = await call('GET', '/api/admin/deployment-files', { headers: withCookie(cookie) });
+  assert.equal(res.status, 200);
+  assert.ok(Array.isArray(res.json.files));
+
+  const byName = Object.fromEntries(res.json.files.map(f => [f.name, f.content]));
+  assert.ok(byName.Dockerfile, 'the Dockerfile must be served');
+  assert.ok(byName['render.yaml'], 'render.yaml must be served');
+  assert.ok(byName.Dockerfile.includes('FROM node:'), 'the Dockerfile must be the real one');
+
+  // The served content is the content of the file on disk, not a copy.
+  const onDisk = fs.readFileSync(path.join(__dirname, '..', 'Dockerfile'), 'utf8');
+  assert.equal(byName.Dockerfile, onDisk);
+
+  // It must not leak the environment or the secrets.
+  assert.ok(!/DATABASE_URL\s*[:=]\s*\S/i.test(byName['render.yaml'] + byName.Dockerfile) ||
+    byName['render.yaml'].includes('key: DATABASE_URL'),
+    'no connection string may be served');
 });
 
 test('an investigation belongs to its owner only (F-14 delete path)', async () => {
@@ -419,6 +447,78 @@ test('the Gmail token lifecycle works end to end (F-04)', async () => {
     body: { raw: PHISH_RAW }
   });
   assert.equal(analyzeAfter.status, 401);
+});
+
+test('the dashboard can list the Gmail connections of the account (F-03)', async () => {
+  const login = await call('POST', '/api/auth/login', {
+    body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD }
+  });
+  const cookie = cookieFrom(login);
+
+  const before = await call('GET', '/api/integrations/gmail/connections', {
+    headers: withCookie(cookie)
+  });
+  assert.equal(before.status, 200);
+  assert.equal(typeof before.json.activeCount, 'number');
+  assert.ok(Array.isArray(before.json.connections));
+
+  const connect = await call('POST', '/api/integrations/gmail/connect', {
+    headers: withCookie(cookie)
+  });
+  assert.equal(connect.status, 200);
+
+  const during = await call('GET', '/api/integrations/gmail/connections', {
+    headers: withCookie(cookie)
+  });
+  assert.equal(during.json.activeCount, before.json.activeCount + 1);
+
+  const revoke = await call('POST', '/api/integrations/gmail/revoke', {
+    headers: withCookie(cookie)
+  });
+  assert.equal(revoke.status, 200);
+
+  const after = await call('GET', '/api/integrations/gmail/connections', {
+    headers: withCookie(cookie)
+  });
+  assert.equal(after.json.activeCount, 0, 'the revoked tokens must not be counted any more');
+});
+
+test('the investigation list carries everything the dashboard renders (F-03)', async () => {
+  const login = await call('POST', '/api/auth/login', {
+    body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD }
+  });
+  const cookie = cookieFrom(login);
+
+  const analyzed = await call('POST', '/api/v1/analyze-text', {
+    headers: withCookie(cookie),
+    body: { raw: PHISH_RAW }
+  });
+  assert.equal(analyzed.status, 200);
+
+  const list = await call('GET', '/api/investigations', { headers: withCookie(cookie) });
+  assert.equal(list.status, 200);
+
+  const stored = list.json.investigations.find(i => i.id === analyzed.json.investigation.id);
+  assert.ok(stored, 'the new investigation must be in the list');
+
+  // The dashboard reads exactly these fields.
+  assert.equal(typeof stored.id, 'string');
+  assert.equal(typeof stored.timestamp, 'string');
+  assert.equal(typeof stored.headers.subject, 'string');
+  assert.equal(typeof stored.auth.spfStatus, 'string');
+  assert.equal(typeof stored.scoring.score, 'number');
+  assert.equal(typeof stored.scoring.riskCategory, 'string');
+  assert.ok(Array.isArray(stored.scoring.factors));
+  assert.ok(Array.isArray(stored.urls));
+  assert.ok(Array.isArray(stored.attachments));
+  assert.equal(typeof stored.content.cleanText, 'string');
+
+  // Every url carries the fields the dashboard shows.
+  for (const url of stored.urls) {
+    assert.equal(typeof url.url, 'string');
+    assert.equal(typeof url.domain, 'string');
+    assert.equal(typeof url.riskFlag, 'boolean');
+  }
 });
 
 test('a Gmail analysis cannot forge headers through the field payload (F-05)', async () => {

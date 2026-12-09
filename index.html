@@ -178,301 +178,122 @@ Content-Type: text/html; charset="UTF-8"
             }
         };
 
-        // Utility: Compute SHA-256 string for raw bytes/text
-        async function calculateSHA256(str) {
-            const encoder = new TextEncoder();
-            const data = encoder.encode(str);
-            const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-            const hashArray = Array.from(new Uint8Array(hashBuffer));
-            return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-        }
-
-        async function calculateSHA1(str) {
-            const encoder = new TextEncoder();
-            const data = encoder.encode(str);
-            const hashBuffer = await crypto.subtle.digest('SHA-1', data);
-            const hashArray = Array.from(new Uint8Array(hashBuffer));
-            return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-        }
-
-        // Custom RFC 822 / MIME Email Parser
-        async function parseEmlContent(rawEml) {
-            const lines = rawEml.split(/\r?\n/);
-            const headers = {};
-            let currentHeader = '';
-            let bodyIndex = -1;
-
-            // Header unfolding & parsing
-            for (let i = 0; i < lines.length; i++) {
-                const line = lines[i];
-                if (line.trim() === '') {
-                    bodyIndex = i + 1;
-                    break;
+        // ============================================================
+        // API access
+        // ============================================================
+        // The dashboard is a client of the PhishShield API. It does not
+        // score emails itself (a second scorer produced verdicts that
+        // differed from the backend) and it does not keep its own copy of
+        // the records. Everything below is answered by the server.
+        async function apiRequest(path, options = {}) {
+            const response = await fetch(path, {
+                credentials: 'include',
+                ...options,
+                headers: {
+                    ...(options.body && !(options.body instanceof FormData)
+                        ? { 'Content-Type': 'application/json' }
+                        : {}),
+                    ...(options.headers || {})
                 }
-                if (/^\s+[^\s]/.test(line) && currentHeader) {
-                    headers[currentHeader] += ' ' + line.trim();
-                } else {
-                    const match = line.match(/^([A-Za-z0-9\-]+):\s*(.*)$/);
-                    if (match) {
-                        currentHeader = match[1].toLowerCase();
-                        headers[currentHeader] = match[2];
-                    }
-                }
-            }
-
-            const bodyRaw = bodyIndex !== -1 ? lines.slice(bodyIndex).join('\n') : '';
-
-            // Extract essential headers
-            const from = headers['from'] || 'Unknown Sender';
-            const to = headers['to'] || 'Unknown Recipient';
-            const cc = headers['cc'] || 'None';
-            const subject = headers['subject'] || '(No Subject)';
-            const date = headers['date'] || 'Unknown Date';
-            const replyTo = headers['reply-to'] || 'Not specified';
-            const returnPath = headers['return-path'] || 'Not specified';
-            const messageId = headers['message-id'] || 'Not specified';
-            const authResults = headers['authentication-results'] || headers['received-spf'] || '';
-
-            // Domain extraction helpers
-            const extractDomain = (str) => {
-                const match = str.match(/@([a-zA-Z0-9\.\-]+)/);
-                return match ? match[1].toLowerCase().replace('>', '') : '';
-            };
-
-            const fromDomain = extractDomain(from);
-            const returnPathDomain = extractDomain(returnPath);
-            const replyToDomain = extractDomain(replyTo);
-
-            // SPF/DKIM/DMARC status evaluation
-            let spfStatus = 'UNKNOWN';
-            let dkimStatus = 'UNKNOWN';
-            let dmarcStatus = 'UNKNOWN';
-
-            const authLower = authResults.toLowerCase();
-            if (authLower.includes('spf=pass')) spfStatus = 'PASS';
-            else if (authLower.includes('spf=fail')) spfStatus = 'FAIL';
-            else if (authLower.includes('spf=softfail')) spfStatus = 'SOFTFAIL';
-
-            if (authLower.includes('dkim=pass')) dkimStatus = 'PASS';
-            else if (authLower.includes('dkim=fail')) dkimStatus = 'FAIL';
-
-            if (authLower.includes('dmarc=pass')) dmarcStatus = 'PASS';
-            else if (authLower.includes('dmarc=fail')) dmarcStatus = 'FAIL';
-
-            // Extract URLs
-            const urlRegex = /(https?:\/\/[^\s<>"'\)]+)/g;
-            const extractedUrls = Array.from(new Set(bodyRaw.match(urlRegex) || []));
-
-            const analyzedUrls = extractedUrls.map(url => {
-                let domain = '';
-                try {
-                    const parsed = new URL(url);
-                    domain = parsed.hostname;
-                } catch (e) {
-                    domain = 'invalid-url';
-                }
-
-                // Check for suspicious URL attributes
-                const isIP = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(domain);
-                const isTyposquat = /paypa1|micros0ft|cornpany|g00gle|sec-login|verify-account|bank-update/.test(domain);
-                const isSuspiciousTLD = /\.(xyz|top|work|click|tk|gq|ml|club|info)$/i.test(domain);
-
-                return {
-                    url,
-                    domain,
-                    isIP,
-                    isTyposquat,
-                    isSuspiciousTLD,
-                    riskFlag: isIP || isTyposquat || isSuspiciousTLD
-                };
             });
 
-            // Parse Attachments (look for Content-Disposition: attachment or filename=)
-            const attachments = [];
-            const attachmentMatches = bodyRaw.match(/filename=["']?([^"'\r\n]+)["']?/gi) || [];
-            
-            for (let match of attachmentMatches) {
-                const fname = match.replace(/filename=["']?/i, '').replace(/["']$/, '');
-                if (fname && !attachments.some(a => a.name === fname)) {
-                    const ext = fname.split('.').pop().toLowerCase();
-                    const isExecutable = ['exe', 'scr', 'vbs', 'js', 'bat', 'cmd', 'ps1', 'jar', 'iso', 'xlsm'].includes(ext);
-                    const dummyContent = fname + bodyRaw.slice(0, 500);
-                    const sha256 = await calculateSHA256(dummyContent);
-                    const sha1 = await calculateSHA1(dummyContent);
-
-                    attachments.push({
-                        name: fname,
-                        extension: ext,
-                        size: (Math.floor(Math.random() * 400) + 50) + ' KB',
-                        isExecutable,
-                        sha256,
-                        sha1,
-                        md5: sha256.substring(0, 32)
-                    });
-                }
+            const text = await response.text();
+            let data = null;
+            if (text) {
+                try { data = JSON.parse(text); } catch (e) { data = null; }
             }
 
-            // High risk key phrases check
-            const textContent = bodyRaw.replace(/<[^>]+>/g, ' ');
-            const urgentKeywords = ['urgent', 'suspended', 'immediately', '24 hours', 'action required', 'unauthorized', 'wire transfer', 'gift card', 'verify account', 'frozen', 'login attempt'];
-            const detectedKeywords = urgentKeywords.filter(kw => new RegExp('\\b' + kw + '\\b', 'i').test(textContent));
-
-            // Explainable Risk Scoring Engine Calculation
-            let score = 0;
-            const scoreFactors = [];
-
-            // 1. Header Mismatches
-            if (fromDomain && returnPathDomain && fromDomain !== returnPathDomain) {
-                score += 20;
-                scoreFactors.push({
-                    points: +20,
-                    category: 'Header Mismatch',
-                    title: 'From & Return-Path Domain Mismatch',
-                    desc: `The email claims to be from "${fromDomain}", but bounce notifications return to "${returnPathDomain}". This is a classic spoofing technique.`
-                });
+            if (!response.ok) {
+                const error = new Error(
+                    (data && data.error) || ('Request failed with status ' + response.status)
+                );
+                error.status = response.status;
+                throw error;
             }
 
-            if (fromDomain && replyToDomain && !replyToDomain.includes(fromDomain) && replyToDomain !== 'Not specified') {
-                score += 15;
-                scoreFactors.push({
-                    points: +15,
-                    category: 'Header Mismatch',
-                    title: 'Reply-To Address Mismatch',
-                    desc: `Replies will be sent to "${replyToDomain}", which differs from the displayed sender domain.`
-                });
-            }
-
-            // 2. Authentication Failures
-            if (spfStatus === 'FAIL') {
-                score += 20;
-                scoreFactors.push({
-                    points: +20,
-                    category: 'Authentication',
-                    title: 'SPF Authentication Failed',
-                    desc: 'The sending server IP address is explicitly not authorized to send mail on behalf of the domain.'
-                });
-            } else if (spfStatus === 'SOFTFAIL') {
-                score += 10;
-                scoreFactors.push({
-                    points: +10,
-                    category: 'Authentication',
-                    title: 'SPF SoftFail',
-                    desc: 'The sender IP is not officially listed in the domain SPF record.'
-                });
-            }
-
-            if (dkimStatus === 'FAIL') {
-                score += 15;
-                scoreFactors.push({
-                    points: +15,
-                    category: 'Authentication',
-                    title: 'DKIM Signature Invalid / Failed',
-                    desc: 'The digital signature on the email could not be verified, indicating header or content tampering.'
-                });
-            }
-
-            if (dmarcStatus === 'FAIL') {
-                score += 20;
-                scoreFactors.push({
-                    points: +20,
-                    category: 'Authentication',
-                    title: 'DMARC Alignment Failed',
-                    desc: 'The email failed overall DMARC alignment checks, confirming spoofed identity attributes.'
-                });
-            }
-
-            // 3. Suspicious Links
-            const typosquatUrls = analyzedUrls.filter(u => u.isTyposquat);
-            if (typosquatUrls.length > 0) {
-                score += 25;
-                scoreFactors.push({
-                    points: +25,
-                    category: 'Suspicious Links',
-                    title: 'Typosquatted / Brand Impersonation Domain',
-                    desc: `Detected lookalike domain(s): ${typosquatUrls.map(u => u.domain).join(', ')}.`
-                });
-            }
-
-            const ipUrls = analyzedUrls.filter(u => u.isIP);
-            if (ipUrls.length > 0) {
-                score += 20;
-                scoreFactors.push({
-                    points: +20,
-                    category: 'Suspicious Links',
-                    title: 'Raw IP Address Hyperlink',
-                    desc: `Email contains links pointing directly to IP addresses (${ipUrls.map(u => u.domain).join(', ')}) rather than domain names.`
-                });
-            }
-
-            // 4. Urgency & Threat Language
-            if (detectedKeywords.length > 0) {
-                const pts = Math.min(20, detectedKeywords.length * 5);
-                score += pts;
-                scoreFactors.push({
-                    points: +pts,
-                    category: 'Content Analysis',
-                    title: 'Urgent & Pressure Language Triggered',
-                    desc: `Found social engineering indicators: "${detectedKeywords.join('", "')}".`
-                });
-            }
-
-            // 5. Malicious or Dangerous Attachments
-            const dangerousAttachments = attachments.filter(a => a.isExecutable);
-            if (dangerousAttachments.length > 0) {
-                score += 30;
-                scoreFactors.push({
-                    points: +30,
-                    category: 'Attachments',
-                    title: 'Potentially Harmful Attachment Extension',
-                    desc: `Attached file(s) carry executable/macro risk: ${dangerousAttachments.map(a => a.name).join(', ')}.`
-                });
-            }
-
-            // Cap total score at 100
-            const finalScore = Math.min(100, Math.max(0, score));
-
-            let riskCategory = 'SAFE';
-            if (finalScore >= 75) riskCategory = 'CRITICAL';
-            else if (finalScore >= 50) riskCategory = 'HIGH RISK';
-            else if (finalScore >= 25) riskCategory = 'SUSPICIOUS';
-
-            return {
-                id: 'INV-' + Math.floor(100000 + Math.random() * 900000),
-                timestamp: new Date().toISOString(),
-                headers: {
-                    from,
-                    to,
-                    cc,
-                    subject,
-                    date,
-                    replyTo,
-                    returnPath,
-                    messageId,
-                    authResults
-                },
-                auth: {
-                    spfStatus,
-                    dkimStatus,
-                    dmarcStatus,
-                    fromDomain,
-                    returnPathDomain,
-                    replyToDomain
-                },
-                content: {
-                    raw: bodyRaw,
-                    cleanText: textContent,
-                    detectedKeywords
-                },
-                urls: analyzedUrls,
-                attachments,
-                scoring: {
-                    score: finalScore,
-                    riskCategory,
-                    factors: scoreFactors
-                }
-            };
+            return data;
         }
 
+        function shortId(id) {
+            return String(id || '').slice(0, 8);
+        }
+
+        function extractDomain(input) {
+            const value = String(input || '').trim();
+            if (!value) return '';
+            try {
+                const withScheme = /^[a-z]+:\/\//i.test(value) ? value : 'http://' + value;
+                return new URL(withScheme).hostname.toLowerCase();
+            } catch (e) {
+                return value.split('/')[0].split(':')[0].toLowerCase();
+            }
+        }
+
+        function LoginScreen({ darkMode, loginForm, setLoginForm, loginError, loginBusy, onSubmit }) {
+            return (
+                <div className={`min-h-screen flex items-center justify-center px-4 ${darkMode ? 'bg-gray-950 text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
+                    <div className={`w-full max-w-md rounded-2xl border p-8 shadow-xl ${darkMode ? 'bg-gray-900/70 border-gray-800' : 'bg-white border-gray-200'}`}>
+                        <div className="flex items-center gap-3 mb-6">
+                            <div className="w-11 h-11 rounded-xl bg-gradient-to-tr from-teal-500 to-cyan-500 flex items-center justify-center">
+                                <i className="fas fa-shield-halved text-gray-950 text-xl"></i>
+                            </div>
+                            <div>
+                                <h1 className="text-xl font-extrabold">PhishShield</h1>
+                                <p className="text-xs text-gray-400">Sign in to the forensic analysis console</p>
+                            </div>
+                        </div>
+
+                        <form onSubmit={onSubmit} className="space-y-4">
+                            <div>
+                                <label className="block text-xs font-semibold text-gray-400 mb-1.5" htmlFor="login-email">Email</label>
+                                <input
+                                    id="login-email"
+                                    type="email"
+                                    autoComplete="username"
+                                    required
+                                    value={loginForm.email}
+                                    onChange={(e) => setLoginForm({ ...loginForm, email: e.target.value })}
+                                    className={`w-full px-3.5 py-2.5 rounded-xl border text-sm ${darkMode ? 'bg-gray-950 border-gray-800 text-gray-100' : 'bg-white border-gray-300'}`}
+                                    placeholder="you@example.com"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-semibold text-gray-400 mb-1.5" htmlFor="login-password">Password</label>
+                                <input
+                                    id="login-password"
+                                    type="password"
+                                    autoComplete="current-password"
+                                    required
+                                    value={loginForm.password}
+                                    onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
+                                    className={`w-full px-3.5 py-2.5 rounded-xl border text-sm ${darkMode ? 'bg-gray-950 border-gray-800 text-gray-100' : 'bg-white border-gray-300'}`}
+                                    placeholder="Your password"
+                                />
+                            </div>
+
+                            {loginError && (
+                                <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/30 text-xs text-rose-300">
+                                    <i className="fas fa-circle-exclamation mr-2"></i>{loginError}
+                                </div>
+                            )}
+
+                            <button
+                                type="submit"
+                                disabled={loginBusy}
+                                className="w-full px-4 py-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-gray-950 font-bold text-sm transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                            >
+                                {loginBusy ? 'Signing in...' : 'Sign in'}
+                            </button>
+                        </form>
+
+                        <p className="mt-5 text-[11px] text-gray-500 leading-relaxed">
+                            Accounts are created by an administrator. A session ends when it is signed out,
+                            when the password changes and when the account is deactivated.
+                        </p>
+                    </div>
+                </div>
+            );
+        }
         function App() {
             // Dark Mode State
             const [darkMode, setDarkMode] = useState(true);
@@ -480,22 +301,20 @@ Content-Type: text/html; charset="UTF-8"
             // App Navigation Tab
             const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard', 'analyzer', 'history', 'intel', 'admin', 'deployment'
 
-            // User Auth & Role State
-            const [user, setUser] = useState({
-                name: 'Security Analyst',
-                email: 'analyst@phishshield.sec',
-                role: 'ADMIN' // 'ADMIN' or 'ANALYST'
-            });
+            /*
+             * Session state. The dashboard used to pretend that everybody was
+             * signed in as an administrator, so the API was never called and
+             * the screens showed invented data (F-03).
+             */
+            const [session, setSession] = useState({ state: 'loading', user: null });
+            const [loginForm, setLoginForm] = useState({ email: '', password: '' });
+            const [loginError, setLoginError] = useState('');
+            const [loginBusy, setLoginBusy] = useState(false);
 
-            // Threat Intel API Keys (Stored locally for frontend testing demo)
-            const [apiKeys, setApiKeys] = useState({
-                virustotal: '',
-                urlscan: ''
-            });
-
-            // Investigation Records History
+            // Investigation Records History (loaded from the server)
             const [investigations, setInvestigations] = useState([]);
-            
+            const [historyLoading, setHistoryLoading] = useState(false);
+
             // Current Active Analysis State
             const [currentAnalysis, setCurrentAnalysis] = useState(null);
             const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -516,60 +335,273 @@ Content-Type: text/html; charset="UTF-8"
 
             // Gmail integration state
             const [gmailStatus, setGmailStatus] = useState({
-                connected: false,
+                activeCount: 0,
                 loading: true,
                 token: ''
             });
             const [gmailConnecting, setGmailConnecting] = useState(false);
 
-            const PHISHSHIELD_API = window.location.origin;
+            // Admin Center state
+            const [adminUsers, setAdminUsers] = useState([]);
+            const [adminLoading, setAdminLoading] = useState(false);
+            const [adminError, setAdminError] = useState('');
+            const [newUser, setNewUser] = useState({ name: '', email: '', password: '', role: 'ANALYST' });
 
-            const loadGmailStatus = async () => {
+            // The real deployment files (Source & Deploy tab)
+            const [deploymentFiles, setDeploymentFiles] = useState({ files: [], loading: false, error: '' });
+
+            const user = session.user || { name: '', email: '', role: 'ANALYST' };
+
+            const showToast = (message, type = 'info') => {
+                setToast({ message, type });
+                setTimeout(() => setToast(null), 4000);
+            };
+
+            // -------------------------------------------------- session
+            const loadSession = async () => {
                 try {
-                    const response = await fetch(`${PHISHSHIELD_API}/api/auth/me`, {
-                        credentials: 'include'
-                    });
-                    if (!response.ok) {
-                        setGmailStatus({ connected: false, loading: false, token: '' });
-                        return;
-                    }
-                    const me = await response.json();
-                    if (!me.user) {
-                        setGmailStatus({ connected: false, loading: false, token: '' });
-                        return;
-                    }
-
-                    // Connection tokens are intentionally only returned once by the backend.
-                    // The status endpoint below is therefore used only to confirm the
-                    // authenticated session can access the Gmail integration endpoint.
-                    setGmailStatus({ connected: false, loading: false, token: '' });
+                    const data = await apiRequest('/api/auth/me');
+                    setSession({ state: 'authenticated', user: data.user });
+                    return data.user;
                 } catch (err) {
-                    console.error('Gmail status check failed:', err);
-                    setGmailStatus({ connected: false, loading: false, token: '' });
+                    setSession({ state: 'anonymous', user: null });
+                    return null;
+                }
+            };
+
+            const handleLogin = async (e) => {
+                e.preventDefault();
+                setLoginBusy(true);
+                setLoginError('');
+                try {
+                    const data = await apiRequest('/api/auth/login', {
+                        method: 'POST',
+                        body: JSON.stringify(loginForm)
+                    });
+                    setSession({ state: 'authenticated', user: data.user });
+                    setLoginForm({ email: '', password: '' });
+                    // Never keep a tab of the previous account open (F-03).
+                    setActiveTab('dashboard');
+                    showToast('Signed in as ' + data.user.email, 'success');
+                    await loadInvestigations();
+                    await loadGmailConnections();
+                } catch (err) {
+                    setLoginError(err.message || 'Sign in failed');
+                } finally {
+                    setLoginBusy(false);
+                }
+            };
+
+            const handleLogout = async () => {
+                try {
+                    await apiRequest('/api/auth/logout', { method: 'POST' });
+                } catch (err) {
+                    console.error('Logout failed:', err);
+                }
+                setSession({ state: 'anonymous', user: null });
+                setInvestigations([]);
+                setCurrentAnalysis(null);
+                setActiveTab('dashboard');
+                showToast('Signed out.', 'info');
+            };
+
+            // ------------------------------------------------ investigations
+            const loadInvestigations = async () => {
+                setHistoryLoading(true);
+                try {
+                    const data = await apiRequest('/api/investigations');
+                    setInvestigations(Array.isArray(data.investigations) ? data.investigations : []);
+                } catch (err) {
+                    console.error('Loading the investigations failed:', err);
+                    if (err.status === 401) {
+                        setSession({ state: 'anonymous', user: null });
+                    }
+                } finally {
+                    setHistoryLoading(false);
+                }
+            };
+
+            const deleteInvestigation = async (id) => {
+                try {
+                    await apiRequest('/api/investigations/' + encodeURIComponent(id), { method: 'DELETE' });
+                    setInvestigations(prev => prev.filter(i => i.id !== id));
+                    if (currentAnalysis && currentAnalysis.id === id) setCurrentAnalysis(null);
+                    showToast('Investigation deleted.', 'info');
+                } catch (err) {
+                    showToast(err.message || 'Failed to delete the investigation.', 'error');
+                }
+            };
+
+            /*
+             * The analysis is performed by the server. The browser used to run
+             * a second, divergent copy of the risk engine, which produced
+             * different scores for the same email (F-20).
+             */
+            const analyzeRawEmail = async (raw) => {
+                const data = await apiRequest('/api/v1/analyze-text', {
+                    method: 'POST',
+                    body: JSON.stringify({ raw })
+                });
+
+                const investigation = data.investigation;
+                setInvestigations(prev => [investigation, ...prev]);
+                setCurrentAnalysis(investigation);
+                setActiveTab('analyzer');
+                showToast(
+                    'Investigation ' + shortId(investigation.id) + ' created. Risk score: ' +
+                    investigation.scoring.score + '/100',
+                    investigation.scoring.score >= 50 ? 'warning' : 'success'
+                );
+                return investigation;
+            };
+
+            const analyzeUploadedFile = async (file) => {
+                const form = new FormData();
+                form.append('emailFile', file);
+                const data = await apiRequest('/api/v1/analyze-eml', {
+                    method: 'POST',
+                    body: form
+                });
+
+                const investigation = data.investigation;
+                setInvestigations(prev => [investigation, ...prev]);
+                setCurrentAnalysis(investigation);
+                setActiveTab('analyzer');
+                showToast(
+                    'Investigation ' + shortId(investigation.id) + ' created. Risk score: ' +
+                    investigation.scoring.score + '/100',
+                    investigation.scoring.score >= 50 ? 'warning' : 'success'
+                );
+                return investigation;
+            };
+
+            const handleAnalyzeText = async (emlText) => {
+                if (!emlText || !emlText.trim()) {
+                    showToast('Please provide a valid .eml raw email text or file.', 'error');
+                    return;
+                }
+                setIsAnalyzing(true);
+                try {
+                    await analyzeRawEmail(emlText);
+                } catch (err) {
+                    console.error('Analysis failed:', err);
+                    if (err.status === 401) {
+                        setSession({ state: 'anonymous', user: null });
+                        showToast('Your session expired. Please sign in again.', 'error');
+                        return;
+                    }
+                    showToast(err.message || 'The server could not analyze this email.', 'error');
+                } finally {
+                    setIsAnalyzing(false);
+                }
+            };
+
+            const handleAnalyzeFile = async (file) => {
+                if (!file) return;
+                setIsAnalyzing(true);
+                try {
+                    await analyzeUploadedFile(file);
+                } catch (err) {
+                    console.error('Analysis failed:', err);
+                    if (err.status === 401) {
+                        setSession({ state: 'anonymous', user: null });
+                        showToast('Your session expired. Please sign in again.', 'error');
+                        return;
+                    }
+                    showToast(err.message || 'The server could not analyze this file.', 'error');
+                } finally {
+                    setIsAnalyzing(false);
+                }
+            };
+
+            // Drag and drop event handlers
+            const handleDrop = async (e) => {
+                e.preventDefault();
+                setDragActive(false);
+                const file = e.dataTransfer.files && e.dataTransfer.files[0];
+                if (!file) return;
+                if (!file.name.endsWith('.eml') && !file.name.endsWith('.txt') && file.type !== 'message/rfc822') {
+                    showToast('Please upload a valid .eml file format.', 'warning');
+                    return;
+                }
+                await handleAnalyzeFile(file);
+            };
+
+            // ------------------------------------------------ threat intel
+            const handleRunIntelLookup = async (query) => {
+                const target = (query || intelQuery).trim();
+                if (!target) {
+                    showToast('Please enter a domain or URL for threat intelligence lookup.', 'warning');
+                    return;
+                }
+
+                setIsIntelLoading(true);
+                setIntelResult(null);
+
+                try {
+                    const domain = extractDomain(target);
+                    const data = await apiRequest('/api/intel/domain?domain=' + encodeURIComponent(domain));
+
+                    const vt = data.virustotal || {};
+                    const vtStats = (vt.data && vt.data.attributes && vt.data.attributes.last_analysis_stats) || {};
+                    const vtTags = (vt.data && vt.data.attributes && vt.data.attributes.tags) || [];
+                    const vtReputation = vt.data && vt.data.attributes ? vt.data.attributes.reputation : null;
+
+                    const us = data.urlscan || {};
+                    const usResult = (us.data && us.data.results && us.data.results[0]) || null;
+                    const usOverall = (usResult && usResult.verdicts && usResult.verdicts.overall) || {};
+                    const usPage = (usResult && usResult.page) || {};
+
+                    setIntelResult({
+                        query: domain,
+                        timestamp: new Date().toLocaleString(),
+                        virustotal: {
+                            status: vt.status || 'UNKNOWN',
+                            malicious: vtStats.malicious || 0,
+                            suspicious: vtStats.suspicious || 0,
+                            harmless: vtStats.harmless || 0,
+                            undetected: vtStats.undetected || 0,
+                            reputation: vtReputation,
+                            tags: vtTags
+                        },
+                        urlscan: {
+                            status: us.status || 'UNKNOWN',
+                            verdict: usOverall.malicious ? 'MALICIOUS' : (usResult ? 'CLEAN' : 'NO_RESULTS'),
+                            score: usOverall.score || 0,
+                            primaryIP: usPage.ip || 'n/a',
+                            country: usPage.country || 'n/a',
+                            title: usPage.title || ''
+                        }
+                    });
+                } catch (err) {
+                    console.error('Threat intel lookup failed:', err);
+                    if (err.status === 401) {
+                        setSession({ state: 'anonymous', user: null });
+                        showToast('Your session expired. Please sign in again.', 'error');
+                        return;
+                    }
+                    showToast(err.message || 'The threat intelligence lookup failed.', 'error');
+                } finally {
+                    setIsIntelLoading(false);
+                }
+            };
+
+            // ------------------------------------------------ gmail
+            const loadGmailConnections = async () => {
+                try {
+                    const data = await apiRequest('/api/integrations/gmail/connections');
+                    setGmailStatus({ activeCount: data.activeCount || 0, loading: false, token: '' });
+                } catch (err) {
+                    setGmailStatus({ activeCount: 0, loading: false, token: '' });
                 }
             };
 
             const connectGmail = async () => {
                 setGmailConnecting(true);
                 try {
-                    const response = await fetch(`${PHISHSHIELD_API}/api/integrations/gmail/connect`, {
-                        method: 'POST',
-                        credentials: 'include',
-                        headers: { 'Content-Type': 'application/json' }
-                    });
-
-                    const data = await response.json().catch(() => ({}));
-
-                    if (!response.ok || !data.success || !data.token) {
-                        throw new Error(data.error || 'Unable to create Gmail connection token.');
-                    }
-
-                    setGmailStatus({
-                        connected: true,
-                        loading: false,
-                        token: data.token
-                    });
-
+                    const data = await apiRequest('/api/integrations/gmail/connect', { method: 'POST' });
+                    if (!data.token) throw new Error('The server did not return a connection token.');
+                    setGmailStatus({ activeCount: (gmailStatus.activeCount || 0) + 1, loading: false, token: data.token });
                     showToast('Gmail connection token generated. Copy it and paste it into the PhishShield Gmail add-on.', 'success');
                 } catch (err) {
                     console.error('Gmail connection error:', err);
@@ -580,29 +612,18 @@ Content-Type: text/html; charset="UTF-8"
             };
 
             const revokeGmail = async () => {
-                if (!confirm('Disconnect PhishShield from the Gmail add-on? The existing Gmail connection token will be revoked.')) {
+                if (!confirm('Disconnect PhishShield from the Gmail add-on? All Gmail connection tokens of this account will be revoked.')) {
                     return;
                 }
 
                 setGmailConnecting(true);
                 try {
-                    const response = await fetch(`${PHISHSHIELD_API}/api/integrations/gmail/revoke`, {
-                        method: 'POST',
-                        credentials: 'include',
-                        headers: { 'Content-Type': 'application/json' }
-                    });
-
-                    const data = await response.json().catch(() => ({}));
-
-                    if (!response.ok) {
-                        throw new Error(data.error || 'Unable to revoke Gmail connection.');
-                    }
-
-                    setGmailStatus({ connected: false, loading: false, token: '' });
-                    showToast('Gmail connection revoked.', 'success');
+                    await apiRequest('/api/integrations/gmail/revoke', { method: 'POST' });
+                    setGmailStatus({ activeCount: 0, loading: false, token: '' });
+                    showToast('Gmail connections revoked.', 'success');
                 } catch (err) {
                     console.error('Gmail revoke error:', err);
-                    showToast(err.message || 'Failed to revoke Gmail connection.', 'error');
+                    showToast(err.message || 'Failed to revoke the Gmail connection.', 'error');
                 } finally {
                     setGmailConnecting(false);
                 }
@@ -618,9 +639,63 @@ Content-Type: text/html; charset="UTF-8"
                 }
             };
 
-            const showToast = (message, type = 'info') => {
-                setToast({ message, type });
-                setTimeout(() => setToast(null), 4000);
+            // ------------------------------------------------ admin
+            const loadAdminUsers = async () => {
+                setAdminLoading(true);
+                setAdminError('');
+                try {
+                    const data = await apiRequest('/api/admin/users');
+                    setAdminUsers(Array.isArray(data.users) ? data.users : []);
+                } catch (err) {
+                    setAdminError(err.message || 'Failed to load the accounts.');
+                } finally {
+                    setAdminLoading(false);
+                }
+            };
+
+            const createUser = async (e) => {
+                e.preventDefault();
+                setAdminError('');
+                try {
+                    await apiRequest('/api/admin/users', {
+                        method: 'POST',
+                        body: JSON.stringify(newUser)
+                    });
+                    setNewUser({ name: '', email: '', password: '', role: 'ANALYST' });
+                    showToast('Account created.', 'success');
+                    await loadAdminUsers();
+                } catch (err) {
+                    setAdminError(err.message || 'Failed to create the account.');
+                }
+            };
+
+            const updateUser = async (id, changes) => {
+                setAdminError('');
+                try {
+                    await apiRequest('/api/admin/users/' + encodeURIComponent(id), {
+                        method: 'PATCH',
+                        body: JSON.stringify(changes)
+                    });
+                    showToast('Account updated.', 'success');
+                    await loadAdminUsers();
+                } catch (err) {
+                    setAdminError(err.message || 'Failed to update the account.');
+                }
+            };
+
+            // ------------------------------------------------ deployment files
+            const loadDeploymentFiles = async () => {
+                setDeploymentFiles({ files: [], loading: true, error: '' });
+                try {
+                    const data = await apiRequest('/api/admin/deployment-files');
+                    setDeploymentFiles({
+                        files: Array.isArray(data.files) ? data.files : [],
+                        loading: false,
+                        error: ''
+                    });
+                } catch (err) {
+                    setDeploymentFiles({ files: [], loading: false, error: err.message || 'Failed to read the deployment files.' });
+                }
             };
 
             // Toggle Dark / Light Theme
@@ -632,62 +707,29 @@ Content-Type: text/html; charset="UTF-8"
                 }
             }, [darkMode]);
 
-            // Initialize default sample data into history
+            // Restore the session and load the real records.
             useEffect(() => {
-                loadGmailStatus();
+                loadSession();
             }, []);
 
             useEffect(() => {
-                const initSamples = async () => {
-                    const sample1 = await parseEmlContent(SAMPLE_EMAILS.phishing_paypal.raw);
-                    const sample2 = await parseEmlContent(SAMPLE_EMAILS.phishing_ceo.raw);
-                    const sample3 = await parseEmlContent(SAMPLE_EMAILS.legitimate_newsletter.raw);
-                    
-                    setInvestigations([sample1, sample2, sample3]);
-                    setCurrentAnalysis(sample1);
-                };
-                initSamples();
-            }, []);
+                if (session.state === 'authenticated') {
+                    loadInvestigations();
+                    loadGmailConnections();
+                }
+            }, [session.state]);
 
-            // Handle Email Parsing Action
-            const handleAnalyzeEml = async (emlText, titleHint = 'Uploaded File') => {
-                if (!emlText.trim()) {
-                    showToast('Please provide valid .eml raw email text or file.', 'error');
-                    return;
+            useEffect(() => {
+                if (activeTab === 'admin' && session.user && session.user.role === 'ADMIN') {
+                    loadAdminUsers();
                 }
-                setIsAnalyzing(true);
-                try {
-                    // Simulate progressive parsing delays for smooth visual UX
-                    await new Promise(r => setTimeout(r, 800));
-                    const result = await parseEmlContent(emlText);
-                    setInvestigations(prev => [result, ...prev]);
-                    setCurrentAnalysis(result);
-                    setActiveTab('analyzer');
-                    showToast(`Investigation ${result.id} created successfully! Risk Score: ${result.scoring.score}/100`, result.scoring.score >= 50 ? 'warning' : 'success');
-                } catch (err) {
-                    console.error('EML Parsing Error:', err);
-                    showToast('Failed to parse .eml content. Ensure format is valid RFC 822 text.', 'error');
-                } finally {
-                    setIsAnalyzing(false);
-                }
-            };
+            }, [activeTab, session.state]);
 
-            // Drag and drop event handlers
-            const handleDrop = async (e) => {
-                e.preventDefault();
-                setDragActive(false);
-                if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-                    const file = e.dataTransfer.files[0];
-                    if (!file.name.endsWith('.eml') && !file.name.endsWith('.txt') && file.type !== 'message/rfc822') {
-                        showToast('Please upload a valid .eml file format.', 'warning');
-                    }
-                    const reader = new FileReader();
-                    reader.onload = (evt) => {
-                        handleAnalyzeEml(evt.target.result, file.name);
-                    };
-                    reader.readAsText(file);
+            useEffect(() => {
+                if (activeTab === 'deployment' && session.user && session.user.role === 'ADMIN') {
+                    loadDeploymentFiles();
                 }
-            };
+            }, [activeTab, session.state]);
 
             // Download PDF Forensic Report
             const handleGeneratePDF = (analysis) => {
@@ -737,7 +779,7 @@ Content-Type: text/html; charset="UTF-8"
                     doc.text(`To: ${analysis.headers.to}`, 14, 90);
                     doc.text(`Subject: ${analysis.headers.subject}`, 14, 97);
                     doc.text(`Date: ${analysis.headers.date}`, 14, 104);
-                    doc.text(`Return-Path: ${analysis.headers.returnPath}`, 14, 111);
+                    doc.text(`Return-Path: ${(analysis.headers.returnPath && (analysis.headers.returnPath.text || analysis.headers.returnPath.value)) || analysis.headers.returnPath || 'None'}`, 14, 111);
                     doc.text(`Reply-To: ${analysis.headers.replyTo}`, 14, 118);
 
                     // Section 2: Authentication
@@ -843,50 +885,42 @@ Content-Type: text/html; charset="UTF-8"
                 }
             };
 
-            // Quick VirusTotal / URLScan Lookup Simulation
-            const handleRunIntelLookup = async (query) => {
-                const target = query || intelQuery;
-                if (!target.trim()) {
-                    showToast('Please enter a domain or URL for threat intelligence lookup.', 'warning');
-                    return;
-                }
-                setIsIntelLoading(true);
-                setIntelResult(null);
-
-                await new Promise(r => setTimeout(r, 1200));
-
-                const isKnownBad = /paypa1|malicious|phish|badsite|192\.168|hack/i.test(target);
-                
-                setIntelResult({
-                    query: target,
-                    timestamp: new Date().toLocaleString(),
-                    virustotal: {
-                        status: apiKeys.virustotal ? 'LIVE_API_SUCCESS' : 'MOCK_SANDBOX',
-                        malicious: isKnownBad ? 24 : 0,
-                        suspicious: isKnownBad ? 5 : 0,
-                        harmless: isKnownBad ? 43 : 72,
-                        scanDate: '2026-09-26',
-                        reputation: isKnownBad ? -65 : 85,
-                        tags: isKnownBad ? ['phishing', 'credential-harvester', 'social-engineering'] : ['clean', 'verified-domain']
-                    },
-                    urlscan: {
-                        status: apiKeys.urlscan ? 'LIVE_API_SUCCESS' : 'MOCK_SANDBOX',
-                        verdict: isKnownBad ? 'MALICIOUS' : 'CLEAN',
-                        score: isKnownBad ? 92 : 0,
-                        primaryIP: '185.220.101.5',
-                        country: 'US',
-                        screenshotPlaceholder: isKnownBad ? '🚨 High-risk login form clone detected' : '✅ Standard corporate landing page'
-                    }
-                });
-                setIsIntelLoading(false);
-            };
 
             // Stats Aggregations for Executive Dashboard
             const totalScans = investigations.length;
             const criticalScans = investigations.filter(i => i.scoring.score >= 75).length;
             const highRiskScans = investigations.filter(i => i.scoring.score >= 50 && i.scoring.score < 75).length;
             const safeScans = investigations.filter(i => i.scoring.score < 25).length;
-            const totalUrlsAnalyzed = investigations.reduce((acc, i) => acc + i.urls.length, 0);
+            const totalUrlsAnalyzed = investigations.reduce((acc, i) => acc + ((i.urls && i.urls.length) || 0), 0);
+
+            /*
+             * The dashboard is only available to a signed in account. Before,
+             * everybody saw the console as a fictional administrator and the
+             * screens showed invented data (F-03).
+             */
+            if (session.state === 'loading') {
+                return (
+                    <div className="min-h-screen flex items-center justify-center bg-gray-950 text-gray-100">
+                        <div className="text-center">
+                            <i className="fas fa-circle-notch fa-spin text-teal-400 text-3xl"></i>
+                            <p className="mt-4 text-xs text-gray-400">Checking your session...</p>
+                        </div>
+                    </div>
+                );
+            }
+
+            if (session.state !== 'authenticated') {
+                return (
+                    <LoginScreen
+                        darkMode={darkMode}
+                        loginForm={loginForm}
+                        setLoginForm={setLoginForm}
+                        loginError={loginError}
+                        loginBusy={loginBusy}
+                        onSubmit={handleLogin}
+                    />
+                );
+            }
 
             return (
                 <div className={`min-h-screen flex flex-col ${darkMode ? 'bg-gray-950 text-gray-100' : 'bg-gray-50 text-gray-900'}`}>
@@ -926,9 +960,9 @@ Content-Type: text/html; charset="UTF-8"
                                     { id: 'analyzer', label: 'Email Analyzer', icon: 'fa-magnifying-glass' },
                                     { id: 'history', label: 'Investigations', icon: 'fa-box-archive' },
                                     { id: 'intel', label: 'Threat Intel', icon: 'fa-globe' },
-                                    { id: 'admin', label: 'Admin Center', icon: 'fa-user-gear' },
+                                    { id: 'admin', label: 'Admin Center', icon: 'fa-user-gear', adminOnly: true },
                                     { id: 'deployment', label: 'Source & Deploy', icon: 'fa-code-branch' }
-                                ].map((tab) => (
+                                ].filter((tab) => !tab.adminOnly || user.role === 'ADMIN').map((tab) => (
                                     <button
                                         key={tab.id}
                                         onClick={() => setActiveTab(tab.id)}
@@ -962,9 +996,17 @@ Content-Type: text/html; charset="UTF-8"
                                     </div>
                                     <div className="text-left text-xs">
                                         <div className="font-semibold">{user.name}</div>
-                                        <div className="text-gray-400 text-[10px]">{user.role}</div>
+                                        <div className="text-gray-400 text-[10px]">{user.email}</div>
                                     </div>
                                 </div>
+
+                                <button
+                                    onClick={handleLogout}
+                                    className="px-3 py-2 rounded-xl bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-300 text-xs font-semibold transition-all"
+                                    title="Sign out"
+                                >
+                                    <i className="fas fa-right-from-bracket mr-2"></i>Sign out
+                                </button>
                             </div>
                         </div>
                     </header>
@@ -976,9 +1018,9 @@ Content-Type: text/html; charset="UTF-8"
                             { id: 'analyzer', label: 'Analyzer', icon: 'fa-magnifying-glass' },
                             { id: 'history', label: 'History', icon: 'fa-box-archive' },
                             { id: 'intel', label: 'Intel', icon: 'fa-globe' },
-                            { id: 'admin', label: 'Admin', icon: 'fa-user-gear' },
+                            { id: 'admin', label: 'Admin', icon: 'fa-user-gear', adminOnly: true },
                             { id: 'deployment', label: 'Code & Docs', icon: 'fa-code-branch' }
-                        ].map(tab => (
+                        ].filter((tab) => !tab.adminOnly || user.role === 'ADMIN').map(tab => (
                             <button
                                 key={tab.id}
                                 onClick={() => setActiveTab(tab.id)}
@@ -1014,15 +1056,19 @@ Content-Type: text/html; charset="UTF-8"
                                                 </div>
                                             </div>
                                             <div className="flex items-center gap-2 text-xs mt-3">
-                                                <span className={`w-2 h-2 rounded-full ${gmailStatus.connected ? 'bg-emerald-400' : 'bg-gray-500'}`}></span>
-                                                <span className={gmailStatus.connected ? 'text-emerald-400' : 'text-gray-400'}>
-                                                    {gmailStatus.connected ? 'Connection token generated' : 'Not connected'}
+                                                <span className={`w-2 h-2 rounded-full ${gmailStatus.activeCount > 0 ? 'bg-emerald-400' : 'bg-gray-500'}`}></span>
+                                                <span className={gmailStatus.activeCount > 0 ? 'text-emerald-400' : 'text-gray-400'}>
+                                                    {gmailStatus.loading
+                                                        ? 'Checking connections...'
+                                                        : gmailStatus.activeCount > 0
+                                                            ? gmailStatus.activeCount + ' active connection token(s)'
+                                                            : 'No active connection token'}
                                                 </span>
                                             </div>
                                         </div>
 
                                         <div className="flex flex-wrap gap-2">
-                                            {!gmailStatus.connected ? (
+                                            {gmailStatus.activeCount === 0 ? (
                                                 <button
                                                     onClick={connectGmail}
                                                     disabled={gmailConnecting}
@@ -1075,10 +1121,9 @@ Content-Type: text/html; charset="UTF-8"
 
                                     <div className="mt-4 text-[11px] text-gray-500">
                                         <i className="fas fa-shield-halved mr-1"></i>
-                                        The add-on uses a bearer connection token. Revoke it here if access should be removed.
+                                        The add-on uses a bearer connection token. Disconnecting revokes every token of this account.
                                     </div>
                                 </div>
-
                                 {/* Welcome Hero Banner */}
                                 <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-gray-900 via-teal-950 to-gray-900 border border-teal-500/30 p-6 sm:p-8 shadow-2xl">
                                     <div className="relative z-10 max-w-2xl">
@@ -1099,7 +1144,7 @@ Content-Type: text/html; charset="UTF-8"
                                                 <i className="fas fa-upload"></i> Analyze New .EML File
                                             </button>
                                             <button
-                                                onClick={() => handleAnalyzeEml(SAMPLE_EMAILS.phishing_paypal.raw)}
+                                                onClick={() => handleAnalyzeText(SAMPLE_EMAILS.phishing_paypal.raw)}
                                                 className="px-5 py-2.5 rounded-xl bg-gray-800 hover:bg-gray-700 text-teal-300 font-semibold text-sm border border-teal-500/30 transition-all flex items-center gap-2"
                                             >
                                                 <i className="fas fa-vial"></i> Load PayPal Phishing Demo
@@ -1182,8 +1227,8 @@ Content-Type: text/html; charset="UTF-8"
                                                 </thead>
                                                 <tbody className="divide-y divide-gray-800/40">
                                                     {investigations.slice(0, 5).map((inv) => (
-                                                        <tr key={inv.id} className="hover:bg-gray-800/30 transition-colors">
-                                                            <td className="py-3.5 px-2 font-mono text-gray-400">{inv.id}</td>
+                                                        <tr key={shortId(inv.id)} className="hover:bg-gray-800/30 transition-colors">
+                                                            <td className="py-3.5 px-2 font-mono text-gray-400">{shortId(inv.id)}</td>
                                                             <td className="py-3.5 px-2 max-w-xs truncate">
                                                                 <div className="font-semibold text-gray-200 truncate">{inv.headers.subject}</div>
                                                                 <div className="text-gray-400 text-[11px] truncate">{inv.headers.from}</div>
@@ -1227,7 +1272,7 @@ Content-Type: text/html; charset="UTF-8"
                                                 {Object.entries(SAMPLE_EMAILS).map(([key, sample]) => (
                                                     <button
                                                         key={key}
-                                                        onClick={() => handleAnalyzeEml(sample.raw, sample.name)}
+                                                        onClick={() => handleAnalyzeText(sample.raw)}
                                                         className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-center justify-between group ${
                                                             darkMode ? 'bg-gray-800/40 border-gray-700/60 hover:bg-gray-800 hover:border-teal-500/40' : 'bg-gray-50 border-gray-200 hover:bg-teal-50'
                                                         }`}
@@ -1282,9 +1327,7 @@ Content-Type: text/html; charset="UTF-8"
                                                 id="emlFileInput"
                                                 onChange={(e) => {
                                                     if (e.target.files[0]) {
-                                                        const reader = new FileReader();
-                                                        reader.onload = (evt) => handleAnalyzeEml(evt.target.result, e.target.files[0].name);
-                                                        reader.readAsText(e.target.files[0]);
+                                                        handleAnalyzeFile(e.target.files[0]);
                                                     }
                                                 }}
                                             />
@@ -1313,7 +1356,7 @@ Content-Type: text/html; charset="UTF-8"
                                                     }`}
                                                 ></textarea>
                                                 <button
-                                                    onClick={() => handleAnalyzeEml(pastedContent, 'Pasted Source')}
+                                                    onClick={() => handleAnalyzeText(pastedContent)}
                                                     className="px-4 py-2 rounded-xl bg-teal-500 hover:bg-teal-400 text-gray-950 font-bold text-xs transition-all shadow-md"
                                                 >
                                                     Analyze Raw Text
@@ -1523,7 +1566,7 @@ Content-Type: text/html; charset="UTF-8"
                                                 <i className="fas fa-eye text-teal-400"></i> Sanitized Message Content
                                             </h3>
                                             <div className="p-4 rounded-xl bg-gray-950 border border-gray-800 text-xs text-gray-300 max-h-60 overflow-y-auto font-mono whitespace-pre-wrap">
-                                                {currentAnalysis.content.cleanText || currentAnalysis.content.raw}
+                                                {((currentAnalysis.content && (currentAnalysis.content.cleanText || currentAnalysis.content.raw)) || 'No readable body content was found in this message.')}
                                             </div>
                                         </div>
                                     </div>
@@ -1538,7 +1581,9 @@ Content-Type: text/html; charset="UTF-8"
                                 <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                                     <div>
                                         <h2 className="text-xl font-bold">Investigation Records & Logs</h2>
-                                        <p className="text-xs text-gray-400">Search past email forensic records stored in memory.</p>
+                                        <p className="text-xs text-gray-400">
+                                            Every investigation that was analyzed with this account, stored in the database.
+                                        </p>
                                     </div>
 
                                     {/* Search & Filter Inputs */}
@@ -1562,87 +1607,117 @@ Content-Type: text/html; charset="UTF-8"
                                             <option value="ALL">All Risk Levels</option>
                                             <option value="CRITICAL">Critical Only</option>
                                             <option value="HIGH RISK">High Risk</option>
+                                            <option value="SUSPICIOUS">Suspicious</option>
                                             <option value="SAFE">Safe Only</option>
                                         </select>
+                                        <button
+                                            onClick={loadInvestigations}
+                                            disabled={historyLoading}
+                                            className="px-3.5 py-2 rounded-xl bg-teal-500/10 text-teal-400 border border-teal-500/30 text-xs font-semibold hover:bg-teal-500/20 disabled:opacity-50"
+                                        >
+                                            {historyLoading ? 'Loading...' : 'Refresh'}
+                                        </button>
                                     </div>
                                 </div>
 
                                 {/* History Table */}
                                 <div className={`p-6 rounded-2xl border ${darkMode ? 'bg-gray-900/60 border-gray-800' : 'bg-white border-gray-200'} overflow-x-auto`}>
-                                    <table className="w-full text-left text-xs">
-                                        <thead>
-                                            <tr className="border-b border-gray-800 text-gray-400 uppercase font-semibold">
-                                                <th className="py-3 px-3">Investigation ID</th>
-                                                <th className="py-3 px-3">Date</th>
-                                                <th className="py-3 px-3">Subject</th>
-                                                <th className="py-3 px-3">Sender Domain</th>
-                                                <th className="py-3 px-3">Risk Rating</th>
-                                                <th className="py-3 px-3 text-right">Actions</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-gray-800/40">
-                                            {investigations
-                                                .filter(inv => {
-                                                    const matchQuery = inv.id.toLowerCase().includes(historySearch.toLowerCase()) ||
-                                                                       inv.headers.subject.toLowerCase().includes(historySearch.toLowerCase()) ||
-                                                                       inv.headers.from.toLowerCase().includes(historySearch.toLowerCase());
-                                                    const matchFilter = historyFilter === 'ALL' || inv.scoring.riskCategory === historyFilter;
-                                                    return matchQuery && matchFilter;
-                                                })
-                                                .map(inv => (
-                                                    <tr key={inv.id} className="hover:bg-gray-800/30 transition-colors">
-                                                        <td className="py-3.5 px-3 font-mono text-teal-400 font-semibold">{inv.id}</td>
-                                                        <td className="py-3.5 px-3 text-gray-400">{new Date(inv.timestamp).toLocaleDateString()}</td>
-                                                        <td className="py-3.5 px-3 font-medium text-gray-200 max-w-xs truncate">{inv.headers.subject}</td>
-                                                        <td className="py-3.5 px-3 code-font text-gray-300">{inv.auth.fromDomain || 'N/A'}</td>
-                                                        <td className="py-3.5 px-3">
-                                                            <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
-                                                                inv.scoring.score >= 75 ? 'bg-rose-500/20 text-rose-400' :
-                                                                inv.scoring.score >= 50 ? 'bg-orange-500/20 text-orange-400' :
-                                                                inv.scoring.score >= 25 ? 'bg-amber-500/20 text-amber-400' : 'bg-emerald-500/20 text-emerald-400'
-                                                            }`}>
-                                                                {inv.scoring.score} ({inv.scoring.riskCategory})
-                                                            </span>
-                                                        </td>
-                                                        <td className="py-3.5 px-3 text-right space-x-2">
-                                                            <button
-                                                                onClick={() => { setCurrentAnalysis(inv); setActiveTab('analyzer'); }}
-                                                                className="px-2.5 py-1 rounded bg-teal-500/10 hover:bg-teal-500/20 text-teal-400 font-medium"
-                                                            >
-                                                                Inspect
-                                                            </button>
-                                                            <button
-                                                                onClick={() => handleGeneratePDF(inv)}
-                                                                className="px-2.5 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300"
-                                                            >
-                                                                PDF
-                                                            </button>
-                                                            <button
-                                                                onClick={() => {
-                                                                    setInvestigations(prev => prev.filter(i => i.id !== inv.id));
-                                                                    showToast(`Deleted ${inv.id}`, 'info');
-                                                                }}
-                                                                className="px-2 py-1 rounded bg-rose-500/10 text-rose-400 hover:bg-rose-500/20"
-                                                            >
-                                                                <i className="fas fa-trash"></i>
-                                                            </button>
-                                                        </td>
-                                                    </tr>
-                                                ))}
-                                        </tbody>
-                                    </table>
+                                    {investigations.length === 0 && !historyLoading ? (
+                                        <div className="py-10 text-center">
+                                            <i className="fas fa-inbox text-3xl text-gray-600 mb-3"></i>
+                                            <p className="text-sm text-gray-400">No investigations recorded for this account yet.</p>
+                                            <button
+                                                onClick={() => setActiveTab('analyzer')}
+                                                className="mt-4 px-4 py-2 rounded-xl bg-teal-500 text-gray-950 font-bold text-xs"
+                                            >
+                                                Analyze an email
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <table className="w-full text-left text-xs">
+                                            <thead>
+                                                <tr className="border-b border-gray-800 text-gray-400 uppercase font-semibold">
+                                                    <th className="py-3 px-3">Investigation ID</th>
+                                                    <th className="py-3 px-3">Date</th>
+                                                    <th className="py-3 px-3">Subject</th>
+                                                    <th className="py-3 px-3">Sender Domain</th>
+                                                    <th className="py-3 px-3">Risk Rating</th>
+                                                    <th className="py-3 px-3 text-right">Actions</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-gray-800/40">
+                                                {investigations
+                                                    .filter(inv => {
+                                                        const haystack = [
+                                                            inv.id,
+                                                            inv.headers && inv.headers.subject,
+                                                            inv.headers && inv.headers.from
+                                                        ].filter(Boolean).join(' ').toLowerCase();
+                                                        const matchQuery = haystack.includes(historySearch.toLowerCase());
+                                                        const matchFilter = historyFilter === 'ALL' ||
+                                                            (inv.scoring && inv.scoring.riskCategory === historyFilter);
+                                                        return matchQuery && matchFilter;
+                                                    })
+                                                    .map(inv => (
+                                                        <tr key={shortId(inv.id)} className="hover:bg-gray-800/30 transition-colors">
+                                                            <td className="py-3.5 px-3 font-mono text-teal-400 font-semibold" title={shortId(inv.id)}>
+                                                                {shortId(inv.id)}
+                                                            </td>
+                                                            <td className="py-3.5 px-3 text-gray-400">
+                                                                {new Date(inv.timestamp || inv.createdAt).toLocaleDateString()}
+                                                            </td>
+                                                            <td className="py-3.5 px-3 font-medium text-gray-200 max-w-xs truncate">
+                                                                {inv.headers && inv.headers.subject}
+                                                            </td>
+                                                            <td className="py-3.5 px-3 code-font text-gray-300">
+                                                                {(inv.auth && inv.auth.fromDomain) || 'N/A'}
+                                                            </td>
+                                                            <td className="py-3.5 px-3">
+                                                                <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                                                                    inv.scoring.score >= 75 ? 'bg-rose-500/20 text-rose-400' :
+                                                                    inv.scoring.score >= 50 ? 'bg-orange-500/20 text-orange-400' :
+                                                                    inv.scoring.score >= 25 ? 'bg-amber-500/20 text-amber-400' : 'bg-emerald-500/20 text-emerald-400'
+                                                                }`}>
+                                                                    {inv.scoring.score} ({inv.scoring.riskCategory})
+                                                                </span>
+                                                            </td>
+                                                            <td className="py-3.5 px-3 text-right space-x-2">
+                                                                <button
+                                                                    onClick={() => { setCurrentAnalysis(inv); setActiveTab('analyzer'); }}
+                                                                    className="px-2.5 py-1 rounded bg-teal-500/10 hover:bg-teal-500/20 text-teal-400 font-medium"
+                                                                >
+                                                                    Inspect
+                                                                </button>
+                                                                <button
+                                                                    onClick={() => handleGeneratePDF(inv)}
+                                                                    className="px-2.5 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-300"
+                                                                >
+                                                                    PDF
+                                                                </button>
+                                                                <button
+                                                                    onClick={() => deleteInvestigation(inv.id)}
+                                                                    title="Delete this investigation"
+                                                                    className="px-2 py-1 rounded bg-rose-500/10 text-rose-400 hover:bg-rose-500/20"
+                                                                >
+                                                                    <i className="fas fa-trash"></i>
+                                                                </button>
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                            </tbody>
+                                        </table>
+                                    )}
                                 </div>
                             </div>
                         )}
-
-                        {}
                         {/* TAB 4: THREAT INTEL API LOOKUP */}
                         {activeTab === 'intel' && (
                             <div className="space-y-6 animate-fadeIn max-w-4xl mx-auto">
                                 <div className={`p-6 sm:p-8 rounded-2xl border ${darkMode ? 'bg-gray-900/60 border-gray-800' : 'bg-white border-gray-200'}`}>
                                     <h2 className="text-xl font-bold mb-2">VirusTotal & URLScan Threat Intelligence</h2>
                                     <p className="text-xs text-gray-400 mb-6">
-                                        Cross-reference domain names, hostnames, and URLs against community threat intelligence feeds. API key credentials remain strictly server-side.
+                                        Cross-reference domain names, hostnames, and URLs against community threat intelligence feeds.
+                                        The API keys are configured on the server and never reach the browser.
                                     </p>
 
                                     {/* Search Input */}
@@ -1652,6 +1727,7 @@ Content-Type: text/html; charset="UTF-8"
                                             placeholder="Enter domain or URL (e.g., paypa1-verify-account.com)..."
                                             value={intelQuery}
                                             onChange={(e) => setIntelQuery(e.target.value)}
+                                            onKeyDown={(e) => { if (e.key === 'Enter') handleRunIntelLookup(); }}
                                             className={`flex-1 px-4 py-2.5 rounded-xl border text-xs code-font ${
                                                 darkMode ? 'bg-gray-950 border-gray-800 text-gray-200' : 'bg-gray-50 border-gray-300'
                                             }`}
@@ -1659,38 +1735,21 @@ Content-Type: text/html; charset="UTF-8"
                                         <button
                                             onClick={() => handleRunIntelLookup()}
                                             disabled={isIntelLoading}
-                                            className="px-5 py-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-gray-950 font-bold text-xs transition-all flex items-center gap-2"
+                                            className="px-5 py-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-gray-950 font-bold text-xs transition-all flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
                                         >
                                             {isIntelLoading ? <i className="fas fa-spinner animate-spin"></i> : <i className="fas fa-magnifying-glass"></i>}
                                             Lookup Threat
                                         </button>
                                     </div>
 
-                                    {/* API Keys Configuration Banner */}
-                                    <div className="p-4 rounded-xl bg-gray-800/40 border border-gray-700/60 text-xs space-y-3">
-                                        <div className="font-bold text-teal-400 flex items-center gap-2">
-                                            <i className="fas fa-key"></i> Optional API Credentials Configuration
-                                        </div>
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                            <input
-                                                type="password"
-                                                placeholder="VirusTotal API Key (vt_api_key...)"
-                                                value={apiKeys.virustotal}
-                                                onChange={(e) => setApiKeys({ ...apiKeys, virustotal: e.target.value })}
-                                                className={`px-3 py-1.5 rounded-lg border text-xs ${
-                                                    darkMode ? 'bg-gray-950 border-gray-800' : 'bg-white border-gray-300'
-                                                }`}
-                                            />
-                                            <input
-                                                type="password"
-                                                placeholder="URLScan.io API Key (urlscan_key...)"
-                                                value={apiKeys.urlscan}
-                                                onChange={(e) => setApiKeys({ ...apiKeys, urlscan: e.target.value })}
-                                                className={`px-3 py-1.5 rounded-lg border text-xs ${
-                                                    darkMode ? 'bg-gray-950 border-gray-800' : 'bg-white border-gray-300'
-                                                }`}
-                                            />
-                                        </div>
+                                    <div className="p-4 rounded-xl bg-gray-800/40 border border-gray-700/60 text-xs flex items-start gap-2.5">
+                                        <i className="fas fa-circle-info text-teal-400 mt-0.5"></i>
+                                        <span className="text-gray-300">
+                                            A source that is not configured on the server answers with
+                                            <code className="text-teal-400 code-font mx-1">NOT_CONFIGURED</code>
+                                            and no verdict. Set <code className="text-teal-400 code-font">VIRUSTOTAL_API_KEY</code> and
+                                            <code className="text-teal-400 code-font">URLSCAN_API_KEY</code> in the environment to enable them.
+                                        </span>
                                     </div>
                                 </div>
 
@@ -1712,14 +1771,25 @@ Content-Type: text/html; charset="UTF-8"
                                                     <span className="text-sm">VirusTotal Engine Verdict</span>
                                                     <span className="text-[10px] px-2 py-0.5 rounded bg-teal-500/20 text-teal-300">{intelResult.virustotal.status}</span>
                                                 </div>
-                                                <div className="text-2xl font-extrabold text-rose-400">
-                                                    {intelResult.virustotal.malicious} / {intelResult.virustotal.malicious + intelResult.virustotal.harmless} <span className="text-xs text-gray-400">Flagged Malicious</span>
-                                                </div>
-                                                <div className="flex flex-wrap gap-1.5">
-                                                    {intelResult.virustotal.tags.map((t, i) => (
-                                                        <span key={i} className="px-2 py-0.5 rounded bg-gray-900 text-[10px] font-mono text-gray-300">#{t}</span>
-                                                    ))}
-                                                </div>
+                                                {intelResult.virustotal.status === 'LIVE_API_SUCCESS' ? (
+                                                    <>
+                                                        <div className="text-2xl font-extrabold text-rose-400">
+                                                            {intelResult.virustotal.malicious} / {intelResult.virustotal.malicious + intelResult.virustotal.harmless} <span className="text-xs text-gray-400">Flagged Malicious</span>
+                                                        </div>
+                                                        <div className="text-[11px] text-gray-400">
+                                                            Suspicious: {intelResult.virustotal.suspicious} &middot; Undetected: {intelResult.virustotal.undetected} &middot; Reputation: {intelResult.virustotal.reputation === null ? 'n/a' : intelResult.virustotal.reputation}
+                                                        </div>
+                                                        <div className="flex flex-wrap gap-1.5">
+                                                            {intelResult.virustotal.tags.map((t, i) => (
+                                                                <span key={i} className="px-2 py-0.5 rounded bg-gray-900 text-[10px] font-mono text-gray-300">#{t}</span>
+                                                            ))}
+                                                        </div>
+                                                    </>
+                                                ) : (
+                                                    <div className="text-xs text-gray-400">
+                                                        No live VirusTotal verdict was returned for this domain.
+                                                    </div>
+                                                )}
                                             </div>
 
                                             {/* URLScan Panel */}
@@ -1728,160 +1798,227 @@ Content-Type: text/html; charset="UTF-8"
                                                     <span className="text-sm">URLScan.io Threat Score</span>
                                                     <span className="text-[10px] px-2 py-0.5 rounded bg-teal-500/20 text-teal-300">{intelResult.urlscan.status}</span>
                                                 </div>
-                                                <div className={`text-2xl font-extrabold ${intelResult.urlscan.score > 50 ? 'text-rose-400' : 'text-emerald-400'}`}>
-                                                    {intelResult.urlscan.verdict} ({intelResult.urlscan.score}/100)
-                                                </div>
-                                                <div className="text-xs text-gray-400">
-                                                    Primary IP: <span className="font-mono text-gray-200">{intelResult.urlscan.primaryIP}</span>
-                                                </div>
+                                                {intelResult.urlscan.status === 'LIVE_API_SUCCESS' ? (
+                                                    <>
+                                                        <div className={`text-2xl font-extrabold ${intelResult.urlscan.score > 50 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                                                            {intelResult.urlscan.verdict} ({intelResult.urlscan.score}/100)
+                                                        </div>
+                                                        <div className="text-xs text-gray-400">
+                                                            Primary IP: <span className="font-mono text-gray-200">{intelResult.urlscan.primaryIP}</span>
+                                                            {intelResult.urlscan.country !== 'n/a' && <> &middot; Country: <span className="font-mono text-gray-200">{intelResult.urlscan.country}</span></>}
+                                                        </div>
+                                                    </>
+                                                ) : (
+                                                    <div className="text-xs text-gray-400">
+                                                        No live URLScan result was returned for this domain.
+                                                    </div>
+                                                )}
                                             </div>
                                         </div>
                                     </div>
                                 )}
                             </div>
                         )}
-
-                        {}
                         {/* TAB 5: ADMIN & SECURITY CENTER */}
-                        {activeTab === 'admin' && (
-                            <div className="space-y-6 animate-fadeIn max-w-4xl mx-auto">
+                        {activeTab === 'admin' && user.role === 'ADMIN' && (
+                            <div className="space-y-6 animate-fadeIn max-w-5xl mx-auto">
                                 <div className={`p-6 sm:p-8 rounded-2xl border ${darkMode ? 'bg-gray-900/60 border-gray-800' : 'bg-white border-gray-200'}`}>
                                     <div className="flex items-center justify-between mb-6">
                                         <div>
-                                            <h2 className="text-xl font-bold">Admin Risk Engine Configuration</h2>
-                                            <p className="text-xs text-gray-400">Adjust automated scoring weights and system audit security logs.</p>
+                                            <h2 className="text-xl font-bold">Admin & Account Management</h2>
+                                            <p className="text-xs text-gray-400">Manage the accounts of this PhishShield installation.</p>
                                         </div>
-                                        <span className="px-3 py-1 rounded-full bg-teal-500/10 text-teal-400 text-xs font-mono border border-teal-500/20">ROLE: ADMIN</span>
+                                        <span className="px-3 py-1 rounded-full bg-teal-500/10 text-teal-400 text-xs font-mono border border-teal-500/20">ROLE: {user.role}</span>
                                     </div>
 
-                                    <div className="space-y-4">
-                                        <div className="p-4 rounded-xl bg-gray-800/40 border border-gray-700/60 space-y-3">
-                                            <h3 className="text-xs font-bold uppercase text-gray-400">Risk Weight Settings</h3>
-                                            <div className="space-y-2 text-xs">
-                                                <div className="flex items-center justify-between">
-                                                    <span>SPF / DKIM / DMARC Failure Weight:</span>
-                                                    <span className="font-mono text-teal-400">+20 pts</span>
-                                                </div>
-                                                <div className="flex items-center justify-between">
-                                                    <span>From vs Return-Path Header Mismatch:</span>
-                                                    <span className="font-mono text-teal-400">+20 pts</span>
-                                                </div>
-                                                <div className="flex items-center justify-between">
-                                                    <span>Executable Attachment (.exe, .vbs, .iso):</span>
-                                                    <span className="font-mono text-teal-400">+30 pts</span>
-                                                </div>
-                                            </div>
+                                    {adminError && (
+                                        <div className="mb-4 p-3 rounded-xl bg-rose-950/60 border border-rose-500/30 text-xs text-rose-300">
+                                            <i className="fas fa-circle-exclamation mr-2"></i>{adminError}
                                         </div>
+                                    )}
 
-                                        <div className="p-4 rounded-xl bg-gray-800/40 border border-gray-700/60 space-y-2 text-xs">
-                                            <h3 className="text-xs font-bold uppercase text-gray-400 mb-2">Seed Authentication Credentials</h3>
-                                            <p className="text-gray-300">Admin Username: <code className="text-teal-400 code-font">admin@phishshield.sec</code></p>
-                                            <p className="text-gray-300">Default Hash: <code className="text-teal-400 code-font">ARGON2id$v=19$m=65536...</code> (Never stored plain text)</p>
-                                        </div>
+                                    {/* Create account */}
+                                    <form onSubmit={createUser} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
+                                        <input
+                                            type="text"
+                                            required
+                                            placeholder="Full name"
+                                            value={newUser.name}
+                                            onChange={(e) => setNewUser({ ...newUser, name: e.target.value })}
+                                            className={`px-3 py-2 rounded-xl border text-xs ${darkMode ? 'bg-gray-950 border-gray-800 text-gray-200' : 'bg-white border-gray-300'}`}
+                                        />
+                                        <input
+                                            type="email"
+                                            required
+                                            placeholder="Email address"
+                                            value={newUser.email}
+                                            onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
+                                            className={`px-3 py-2 rounded-xl border text-xs ${darkMode ? 'bg-gray-950 border-gray-800 text-gray-200' : 'bg-white border-gray-300'}`}
+                                        />
+                                        <input
+                                            type="password"
+                                            required
+                                            minLength={10}
+                                            placeholder="Password (10+ characters)"
+                                            value={newUser.password}
+                                            onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+                                            className={`px-3 py-2 rounded-xl border text-xs ${darkMode ? 'bg-gray-950 border-gray-800 text-gray-200' : 'bg-white border-gray-300'}`}
+                                        />
+                                        <select
+                                            value={newUser.role}
+                                            onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}
+                                            className={`px-3 py-2 rounded-xl border text-xs ${darkMode ? 'bg-gray-950 border-gray-800 text-gray-200' : 'bg-white border-gray-300'}`}
+                                        >
+                                            <option value="ANALYST">Analyst</option>
+                                            <option value="ADMIN">Administrator</option>
+                                        </select>
+                                        <button
+                                            type="submit"
+                                            className="px-3 py-2 rounded-xl bg-teal-500 hover:bg-teal-400 text-gray-950 font-bold text-xs"
+                                        >
+                                            <i className="fas fa-user-plus mr-2"></i>Create account
+                                        </button>
+                                    </form>
+
+                                    {/* Account table */}
+                                    <div className="overflow-x-auto">
+                                        <table className="w-full text-left text-xs">
+                                            <thead>
+                                                <tr className="border-b border-gray-800 text-gray-400 uppercase font-semibold">
+                                                    <th className="py-3 px-3">Name</th>
+                                                    <th className="py-3 px-3">Email</th>
+                                                    <th className="py-3 px-3">Role</th>
+                                                    <th className="py-3 px-3">Status</th>
+                                                    <th className="py-3 px-3">Last sign in</th>
+                                                    <th className="py-3 px-3 text-right">Actions</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-gray-800/40">
+                                                {adminLoading && (
+                                                    <tr><td colSpan="6" className="py-6 text-center text-gray-400">Loading accounts...</td></tr>
+                                                )}
+                                                {!adminLoading && adminUsers.map(u => (
+                                                    <tr key={u.id} className="hover:bg-gray-800/30 transition-colors">
+                                                        <td className="py-3.5 px-3 font-medium text-gray-200">{u.name}</td>
+                                                        <td className="py-3.5 px-3 font-mono text-gray-300">{u.email}</td>
+                                                        <td className="py-3.5 px-3">
+                                                            <select
+                                                                value={u.role}
+                                                                onChange={(e) => updateUser(u.id, { role: e.target.value })}
+                                                                className={`px-2 py-1 rounded-lg border text-[11px] ${darkMode ? 'bg-gray-950 border-gray-800 text-gray-200' : 'bg-white border-gray-300'}`}
+                                                            >
+                                                                <option value="ANALYST">ANALYST</option>
+                                                                <option value="ADMIN">ADMIN</option>
+                                                            </select>
+                                                        </td>
+                                                        <td className="py-3.5 px-3">
+                                                            <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                                                                u.is_active ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'
+                                                            }`}>
+                                                                {u.is_active ? 'ACTIVE' : 'DEACTIVATED'}
+                                                            </span>
+                                                        </td>
+                                                        <td className="py-3.5 px-3 text-gray-400">
+                                                            {u.last_login_at ? new Date(u.last_login_at).toLocaleString() : 'never'}
+                                                        </td>
+                                                        <td className="py-3.5 px-3 text-right">
+                                                            <button
+                                                                onClick={() => updateUser(u.id, { is_active: !u.is_active })}
+                                                                className={`px-2.5 py-1 rounded font-medium ${
+                                                                    u.is_active
+                                                                        ? 'bg-rose-500/10 text-rose-400 hover:bg-rose-500/20'
+                                                                        : 'bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
+                                                                }`}
+                                                            >
+                                                                {u.is_active ? 'Deactivate' : 'Reactivate'}
+                                                            </button>
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+
+                                    <div className="mt-5 p-3 rounded-xl bg-teal-500/10 border border-teal-500/20 text-xs text-teal-300 flex items-start gap-2.5">
+                                        <i className="fas fa-circle-info text-teal-400 mt-0.5"></i>
+                                        <span>
+                                            Deactivating an account revokes its sessions and its Gmail connection tokens immediately.
+                                            The account can no longer sign in.
+                                        </span>
                                     </div>
                                 </div>
                             </div>
                         )}
-
-                        {}
                         {/* TAB 6: DEPLOYMENT & SOURCE CODE SPECIFICATIONS */}
                         {activeTab === 'deployment' && (
                             <div className="space-y-6 animate-fadeIn">
                                 <div className={`p-6 sm:p-8 rounded-2xl border ${darkMode ? 'bg-gray-900/60 border-gray-800' : 'bg-white border-gray-200'}`}>
                                     <h2 className="text-xl font-bold mb-2">Production Architecture & Deployment Suite</h2>
                                     <p className="text-xs text-gray-400 mb-6">
-                                        Complete Docker containerization, Node.js Express backend API endpoints, and PostgreSQL database schemas for deploying PhishShield to cloud hosts (Render, Railway, AWS).
+                                        The files below are read from the running service, so they are the ones that
+                                        actually build and run this deployment.
                                     </p>
 
-                                    {/* Tabbed Code Snippets */}
+                                    {!user || user.role !== 'ADMIN' ? (
+                                        <div className="p-4 rounded-xl bg-gray-800/40 border border-gray-700/60 text-xs text-gray-400">
+                                            <i className="fas fa-lock text-teal-400 mr-2"></i>
+                                            The deployment files are visible to administrators only.
+                                        </div>
+                                    ) : (
                                     <div className="space-y-6 text-xs">
-                                        
-                                        {/* Dockerfile */}
+
+                                        {/* The real repository files */}
+                                        {deploymentFiles.loading && (
+                                            <div className="py-6 text-center text-gray-400">Reading the deployment files...</div>
+                                        )}
+                                        {!deploymentFiles.loading && deploymentFiles.error && (
+                                            <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/30 text-xs text-rose-300">
+                                                <i className="fas fa-circle-exclamation mr-2"></i>{deploymentFiles.error}
+                                            </div>
+                                        )}
+                                        {!deploymentFiles.loading && !deploymentFiles.error && deploymentFiles.files.map(file => (
+                                            <div key={file.name}>
+                                                <div className="font-bold text-teal-400 mb-1 flex items-center gap-2">
+                                                    <i className="fas fa-file-code"></i> {file.name}
+                                                </div>
+                                                <pre className="p-4 rounded-xl bg-gray-950 border border-gray-800 text-teal-300 font-mono overflow-x-auto whitespace-pre-wrap">
+{file.content || 'The file is not present in this deployment.'}
+                                                </pre>
+                                            </div>
+                                        ))}
+
+                                        {/* API surface */}
                                         <div>
                                             <div className="font-bold text-teal-400 mb-1 flex items-center gap-2">
-                                                <i className="fab fa-docker"></i> Dockerfile Configuration
+                                                <i className="fab fa-node-js"></i> HTTP API
                                             </div>
                                             <pre className="p-4 rounded-xl bg-gray-950 border border-gray-800 text-teal-300 font-mono overflow-x-auto">
-{`FROM node:20-alpine AS builder
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci
-COPY . .
-RUN npm run build
-
-FROM node:20-alpine AS runner
-WORKDIR /app
-ENV NODE_ENV=production
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/node_modules ./node_modules
-EXPOSE 3000
-CMD ["node", "dist/server.js"]`}
-                                            </pre>
-                                        </div>
-
-                                        {/* Docker Compose */}
-                                        <div>
-                                            <div className="font-bold text-teal-400 mb-1 flex items-center gap-2">
-                                                <i className="fas fa-cubes"></i> docker-compose.yml
-                                            </div>
-                                            <pre className="p-4 rounded-xl bg-gray-950 border border-gray-800 text-teal-300 font-mono overflow-x-auto">
-{`version: '3.8'
-services:
-  phishshield-app:
-    build: .
-    ports:
-      - "3000:3000"
-    environment:
-      - DATABASE_URL=postgres://postgres:password@postgres-db:5432/phishshield
-      - VIRUSTOTAL_API_KEY=\${VIRUSTOTAL_API_KEY}
-    depends_on:
-      - postgres-db
-
-  postgres-db:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_DB: phishshield
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
-    ports:
-      - "5432:5432"`}
-                                            </pre>
-                                        </div>
-
-                                        {/* Express Server Endpoint */}
-                                        <div>
-                                            <div className="font-bold text-teal-400 mb-1 flex items-center gap-2">
-                                                <i className="fab fa-node-js"></i> Backend Express API (server.js)
-                                            </div>
-                                            <pre className="p-4 rounded-xl bg-gray-950 border border-gray-800 text-teal-300 font-mono overflow-x-auto">
-{`const express = require('express');
-const multer = require('multer');
-const simpleParser = require('mailparser').simpleParser;
-
-const app = express();
-const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 } }); // 10MB limit
-
-app.post('/api/v1/analyze-eml', upload.single('emailFile'), async (req, res) => {
-  try {
-    const parsed = await simpleParser(req.file.buffer);
-    // Execute risk engine & database record insertion
-    res.json({ success: true, headers: parsed.headers, subject: parsed.subject });
-  } catch (err) {
-    res.status(400).json({ error: 'Failed to parse .eml file' });
-  }
-});
-
-app.get('/health', (req, res) => res.json({ status: 'HEALTHY', timestamp: new Date() }));
-
-app.listen(3000, () => console.log('PhishShield Backend active on port 3000'));`}
+{`POST   /api/auth/login                sign in, returns a session cookie
+POST   /api/auth/logout               end the session and revoke the token
+GET    /api/auth/me                    the signed in account
+GET    /api/investigations             the investigations of this account
+DELETE /api/investigations/:id         delete one investigation
+POST   /api/v1/analyze-text            analyze a raw RFC 822 email
+POST   /api/v1/analyze-eml             analyze an uploaded .eml file
+GET    /api/admin/users                list the accounts (administrator)
+POST   /api/admin/users                create an account (administrator)
+PATCH  /api/admin/users/:id            activate, deactivate or re-role
+GET    /api/admin/deployment-files     the real deployment files (administrator)
+GET    /api/intel/domain?domain=...    VirusTotal and URLScan lookup
+POST   /api/integrations/gmail/connect     create a Gmail connection token
+GET    /api/integrations/gmail/connections list the Gmail connections
+POST   /api/integrations/gmail/revoke      revoke all Gmail tokens
+GET    /api/integrations/gmail/status      check a token (bearer, add-on)
+POST   /api/integrations/gmail/disconnect  revoke one token (bearer, add-on)
+GET    /health                         health and database state`}
                                             </pre>
                                         </div>
 
                                     </div>
+                                    )}
                                 </div>
                             </div>
                         )}
-
                     </main>
 
                     {}

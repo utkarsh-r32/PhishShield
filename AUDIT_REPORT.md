@@ -628,6 +628,92 @@ PASS  demoted admin old JWT still ADMIN?: expected=403 actual=403 — users=Admi
 
 ---
 
+## Appendix — Batch C applied (2026-12-09): the dashboard talks to the server
+
+Batch C closes **F-03** and **F-20** and removes the last of the fabricated screens. Before this
+batch the single-file React dashboard never called the API for anything except the session probe:
+the risk score, the investigation history, the threat-intelligence verdict, the account list, the
+Gmail state and even the "deployment files" were all produced in the browser. Anyone could open the
+page and be shown a plausible administrator console that contained no real data (F-03).
+
+### What the browser used to do, and what it does now
+
+| Screen | Before (fabricated) | After (real) |
+| --- | --- | --- |
+| Entry point | No sign-in. The console opened with a hard-coded "PhishShield Administrator" and full access to every tab | `LoginScreen`; the console is not rendered at all until `GET /api/auth/me` confirms a session. `POST /api/auth/login` sets the `httpOnly` session cookie |
+| Risk score | A second copy of the scorer in the browser (`parseEmlContent`, `calculateSHA256`, `calculateSHA1`) that drifted from `lib/analysis.js` (F-20) | The client scorer is **deleted**. The browser posts the raw message to `POST /api/v1/analyze-text` / `POST /api/v1/analyze-eml` and renders the server's verdict |
+| Investigation history | Two hard-coded sample rows were inserted into the table on load, so the history looked populated before anything was analyzed | `GET /api/investigations`; only the records of the signed-in account are shown, and `DELETE /api/investigations/:id` removes one |
+| Threat intelligence | A timed **simulation** that invented `malicious: 47`, a primary IP and a country for any domain that was typed in | `GET /api/intel/domain?domain=...`. A source that is not configured on the server answers `NOT_CONFIGURED` and no verdict is displayed |
+| Admin Center | A fixed "seed hash" and a fixed weight table, with no accounts | `GET /api/admin/users`, `POST /api/admin/users`, `PATCH /api/admin/users/:id` — the real rows, the real roles, the real active state and the real last sign-in |
+| Gmail card | A hard-coded "connected" flag and a call to the **cookie-authenticated** revoke route from the Bearer add-on | `GET /api/integrations/gmail/connections` (new) reports the real number of active tokens; connect mints a token, disconnect revokes every token of the account |
+| Source & Deploy | A hand-written Dockerfile and `render.yaml` that **did not match the repository** | `GET /api/admin/deployment-files` (new) reads `Dockerfile`, `render.yaml` and `package.json` from disk on the running service, so the screen cannot drift from the deployment |
+| Header | No account, no way to end the session | The real name, e-mail and role of the session, and a **Sign out** button that calls `POST /api/auth/logout` (which also kills the token server-side) |
+
+### New server routes
+
+| Route | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/integrations/gmail/connections` | session cookie | Returns `{ connections: [{ id, createdAt, revokedAt }], activeCount }` for the signed-in account, so the dashboard can show the real connection state |
+| `GET /api/admin/deployment-files` | session cookie + ADMIN | Returns the real `Dockerfile`, `render.yaml` and `package.json` (name, version, scripts) from disk |
+
+Both were covered by new integration tests, including the RBAC case (an analyst gets **403** on
+`/api/admin/deployment-files`) and a byte-for-byte comparison against the file on disk.
+
+### Role separation that the browser previously lacked
+
+The Admin tab is now filtered out of the navigation for non-administrators **and** the panel body
+itself is guarded (`activeTab === 'admin' && user.role === 'ADMIN'`), the role badge reads the
+session role instead of a hard-coded `ROLE: ADMIN`, and the tab is reset to `dashboard` on sign-in
+and on sign-out so that a tab of the previous account cannot stay open.
+
+### Verification (executed)
+
+Browser, against the real server (`node server.js`, PostgreSQL on 55432), driven through the
+OpenCode browser:
+
+| Step | Observed result |
+| --- | --- |
+| Open `/` | The **login screen** is rendered. The only console entry is the expected `401` of the anonymous `GET /api/auth/me` probe |
+| Sign in as the administrator | The console opens with the real account in the header and the **35 real investigations** of that account (not the two sample rows) |
+| "Load PayPal Phishing Demo" | The message goes to `POST /api/v1/analyze-text`; the console shows the **server's** verdict: **CRITICAL 100/100**, all 8 factors, the server-computed attachment SHA-256 and the typosquat detection. The investigation is written to the database and appears in the history |
+| Threat Intel → `paypa1-verify-account.com` | `GET /api/intel/domain` is called; the panel reports `NOT_CONFIGURED` for the sources that have no key. **No verdict is invented** |
+| Admin Center | The five real accounts of the test database with their real roles, active states and last sign-in timestamps. Creating an account through the form adds a row that is immediately visible |
+| Sign out → sign in as the created analyst | The navigation has **no Admin Center**, the Admin panel is not in the DOM, and the Source & Deploy tab says the files are visible to administrators only |
+| "Connect Gmail" | A token is minted and shown **once**; the card switches to "1 active connection token(s)" |
+| "Disconnect" | The confirm dialog appears, the tokens are revoked, the card returns to "No active connection token" |
+| Reload with a live session | The session is restored from the cookie and the console opens again |
+| Sign out | The login screen returns |
+
+Test suites after this batch:
+
+| Suite | Result |
+| --- | --- |
+| `node --test tests/api.test.js` | 22/22 pass |
+| `node --test tests/ratelimit.test.js` | 1/1 pass |
+| `node --test tests/analysis.test.js` | 18/18 pass |
+| `node tests/check-dashboard.mjs` | 2 blocks, 0 failed |
+| `node --check server.js` | OK |
+
+### Repository changes made by this batch
+
+| File | Change |
+| --- | --- |
+| `index.html` | The client scorer, the mock data and the fake panels are removed; the login screen, the session lifecycle, the real history, the real intel lookup, the real admin centre, the real Gmail card and the real deployment files are added |
+| `server.js` | `GET /api/integrations/gmail/connections` and `GET /api/admin/deployment-files` |
+| `tests/api.test.js` | 3 new tests: the Gmail connection list, the shape of the investigation list that the dashboard renders, and the deployment files (including the analyst → 403 case) |
+
+### Still open after this batch
+
+- The Gmail add-on in Apps Script still runs the **old** code until it is re-deployed (F-04/F-21/F-22/F-23
+  are fixed on the server side, but the add-on has to send the raw message and use the new
+  disconnect endpoint).
+- F-09/F-13/F-16–F-18 — Batch E.
+- The live VirusTotal/urlscan verdicts still need the owner's API keys; the dashboard now shows the
+  honest `NOT_CONFIGURED` state until they are set.
+
+
+---
+
 ## Appendix — Batch A + F applied (2026-12-09)
 
 Commit `64cbe6e` (branch `fullstack`) closes **F-02, F-04, F-05, F-06, F-21, F-22, F-23**.
