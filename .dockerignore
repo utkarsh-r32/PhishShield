@@ -1,0 +1,43 @@
+# The image only needs the application sources. Everything below would
+# either bloat the image or, in the case of a local .env file, leak the
+# secrets of the build machine into it (F-17).
+
+# Dependencies are reinstalled from package-lock.json inside the image.
+node_modules/
+npm-debug.log*
+yarn-error.log*
+
+# Secrets of the build machine. Only .env.example belongs in the image.
+.env
+.env.*
+!.env.example
+
+# Version control and tooling
+.git/
+.gitignore
+.github/
+.vscode/
+.idea/
+
+# Tests and audit artefacts are not part of the runtime image.
+tests/
+coverage/
+.nyc_output/
+*.log
+
+# The dashboard source and the build tools are not part of the runtime image:
+# assets/dashboard.js is compiled and committed.
+dashboard/
+tools/
+
+# Local documentation and scratch files
+AUDIT_REPORT.md
+*.md
+!README.md
+
+# The add-on sources are deployed from Apps Script, not from this image.
+gmail-addon/
+
+# OS noise
+.DS_Store
+Thumbs.db
