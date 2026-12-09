@@ -50,6 +50,9 @@ jobs:
       - name: Check that the dashboard script parses
         run: node tests/check-dashboard.mjs
 
+      - name: Check that the vendored assets are intact
+        run: node tools/check-vendor.mjs
+
       - name: Run the analysis unit tests
         run: node --test tests/analysis.test.js
 

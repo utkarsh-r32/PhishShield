@@ -59,32 +59,27 @@ const upload = multer({
 });
 
 app.set('trust proxy', 1);
-// The frontend is a self-contained React/Babel page that intentionally loads
-// its UI dependencies from trusted CDNs. Allow those exact sources while
-// keeping Helmet's other security headers enabled.
+/*
+ * Every script, style and font of the interface is served by this
+ * installation, so the content security policy no longer needs a single
+ * third party origin. The page used to allow five CDNs and to execute
+ * Babel Standalone from one of them (F-16).
+ */
 app.use(helmet({
-  crossOriginResourcePolicy: { policy: 'cross-origin' },
+  crossOriginResourcePolicy: { policy: 'same-origin' },
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
       scriptSrc: [
         "'self'",
-        "'unsafe-inline'",
-        'https://cdn.tailwindcss.com',
-        'https://unpkg.com',
-        'https://cdn.jsdelivr.net',
-        'https://cdnjs.cloudflare.com'
+        "'unsafe-inline'"
       ],
       styleSrc: [
         "'self'",
-        "'unsafe-inline'",
-        'https://fonts.googleapis.com',
-        'https://cdnjs.cloudflare.com'
+        "'unsafe-inline'"
       ],
       fontSrc: [
         "'self'",
-        'https://fonts.gstatic.com',
-        'https://cdnjs.cloudflare.com',
         'data:'
       ],
       imgSrc: ["'self'", 'data:', 'blob:'],
@@ -942,9 +937,68 @@ app.patch('/api/admin/users/:id', authRequired, adminRequired, async (req, res) 
   }
 });
 
+/*
+ * Normalise the target of a threat intelligence lookup.
+ *
+ * The old check was `^[a-z0-9.-]+$`, which accepted `-bad-.com` and
+ * `a..b.com` and passed them on to the upstream APIs (F-18). A host name is
+ * only accepted when every label is a valid DNS label, the name is not
+ * longer than 253 characters and the top level domain is alphabetic. A URL is
+ * accepted as well; only its host is looked up.
+ *
+ * Returns the host name, or null when the input cannot be a host name.
+ */
+function normalizeIntelTarget(input) {
+  let value = String(input || '').trim().toLowerCase();
+  if (!value) return null;
+
+  if (value.includes('://')) {
+    try {
+      value = new URL(value).hostname;
+    } catch (e) {
+      return null;
+    }
+  } else {
+    // Only the host part of "host/path?query#fragment" is looked up.
+    value = value.split('/')[0].split('?')[0].split('#')[0];
+
+    // A userinfo part ("user:pass@host") is not part of the host name.
+    const at = value.lastIndexOf('@');
+    if (at !== -1) value = value.slice(at + 1);
+
+    // A port is not part of the host name either.
+    const colon = value.lastIndexOf(':');
+    if (colon !== -1 && /^\d+$/.test(value.slice(colon + 1))) value = value.slice(0, colon);
+  }
+
+  // A fully qualified name may end in a dot.
+  value = value.replace(/\.$/, '');
+
+  if (!value || value.length > 253) return null;
+
+  const labels = value.split('.');
+  if (labels.length < 2) return null;
+
+  // A label is 1 to 63 characters, it may contain letters, digits and
+  // hyphens, and it may not start or end with a hyphen.
+  const labelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  if (!labels.every(label => labelPattern.test(label))) return null;
+
+  // The top level domain is alphabetic, so an IP address is not accepted.
+  if (!/^[a-z]{2,}$/.test(labels[labels.length - 1])) return null;
+
+  return value;
+}
+
 app.get('/api/intel/domain', authRequired, async (req, res) => {
-  const domain = String(req.query.domain || '').trim().toLowerCase();
-  if (!domain || !/^[a-z0-9.-]+$/i.test(domain)) return res.status(400).json({ error: 'Valid domain required' });
+  const rawTarget = String(req.query.domain || '').trim();
+  const domain = normalizeIntelTarget(rawTarget);
+  if (!domain) {
+    return res.status(400).json({
+      error: 'Enter a valid domain name, for example paypa1-verify-account.com',
+      received: rawTarget.slice(0, 100)
+    });
+  }
   const result = { domain, virustotal: null, urlscan: null };
 
   if (process.env.VIRUSTOTAL_API_KEY) {
@@ -988,6 +1042,28 @@ for (const [route, file] of Object.entries(PUBLIC_FILES)) {
     res.sendFile(path.join(__dirname, file));
   });
 }
+
+/*
+ * The compiled dashboard and the vendored libraries.
+ *
+ * They used to be loaded from five CDNs. They are now part of the
+ * installation, so the interface no longer depends on a third party host and
+ * the content security policy no longer needs a foreign origin (F-16).
+ *
+ * express.static resolves the paths inside the directory and refuses to
+ * leave it, so no file of the project can be reached through this mount.
+ */
+const ASSET_MAX_AGE = process.env.NODE_ENV === 'production' ? '1h' : 0;
+
+app.use('/assets', express.static(path.join(__dirname, 'assets'), {
+  index: false,
+  dotfiles: 'deny',
+  redirect: false,
+  maxAge: ASSET_MAX_AGE,
+  setHeaders: (res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+  }
+}));
 
 // Single page application fallback, but only for route-like paths. Anything
 // that looks like a file (server.js, db/schema.sql, package.json, .env,

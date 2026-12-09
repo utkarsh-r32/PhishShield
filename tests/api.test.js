@@ -408,6 +408,61 @@ test('an investigation belongs to its owner only (F-14 delete path)', async () =
 });
 
 // ============================================================
+// Threat intelligence input validation
+// ============================================================
+
+test('the threat intelligence lookup only accepts a real host name (F-18)', async () => {
+  const login = await call('POST', '/api/auth/login', {
+    body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD }
+  });
+  const cookie = cookieFrom(login);
+
+  // The inputs that the old `^[a-z0-9.-]+$` check accepted.
+  const rejected = [
+    '-bad-.com',
+    'a..b.com',
+    '../../etc/passwd',
+    'bad-.com',
+    'no-tld',
+    'exam ple.com',
+    '192.168.0.1',
+    'javascript:alert(1)',
+    'a'.repeat(64) + '.com'
+  ];
+
+  for (const domain of rejected) {
+    const res = await call('GET', '/api/intel/domain?domain=' + encodeURIComponent(domain), {
+      headers: withCookie(cookie)
+    });
+    assert.equal(res.status, 400, 'must reject ' + JSON.stringify(domain));
+    assert.ok(res.json.error, 'the rejection must explain itself');
+  }
+
+  // The inputs that have to work.
+  const accepted = [
+    'paypa1-verify-account.com',
+    'www.google.co.uk',
+    'https://paypa1-verify-account.com/login?a=1',
+    'paypa1-verify-account.com.'
+  ];
+
+  for (const domain of accepted) {
+    const res = await call('GET', '/api/intel/domain?domain=' + encodeURIComponent(domain), {
+      headers: withCookie(cookie)
+    });
+    assert.equal(res.status, 200, 'must accept ' + JSON.stringify(domain));
+    assert.ok(res.json.domain, 'the normalised domain must be returned');
+    assert.ok(!res.json.domain.includes('/'), 'the path must be stripped');
+  }
+
+  // A URL is reduced to its host.
+  const url = await call('GET', '/api/intel/domain?domain=' + encodeURIComponent('https://paypa1-verify-account.com/login'), {
+    headers: withCookie(cookie)
+  });
+  assert.equal(url.json.domain, 'paypa1-verify-account.com');
+});
+
+// ============================================================
 // Gmail token lifecycle
 // ============================================================
 

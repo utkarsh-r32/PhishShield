@@ -6,7 +6,10 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "build:dashboard": "node tools/build-dashboard.mjs",
+    "check:dashboard": "node tests/check-dashboard.mjs",
+    "test": "node --test tests/analysis.test.js && node --test tests/api.test.js tests/ratelimit.test.js"
   },
   "engines": {
     "node": ">=20"
@@ -14,16 +17,19 @@
   "dependencies": {
     "bcryptjs": "^3.0.2",
     "cookie-parser": "^1.4.7",
+    "dotenv": "^17.2.2",
     "express": "^5.1.0",
     "express-rate-limit": "^8.1.0",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
     "mailparser": "^3.7.4",
     "multer": "^2.0.2",
-    "pg": "^8.16.3",
-    "dotenv": "^17.2.2"
+    "pg": "^8.16.3"
   },
   "devDependencies": {
-    "@babel/parser": "^8.1.5"
+    "@babel/cli": "^8.1.5",
+    "@babel/core": "^8.1.5",
+    "@babel/parser": "^8.1.5",
+    "@babel/preset-react": "^8.1.5"
   }
 }

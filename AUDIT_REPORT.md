@@ -217,8 +217,24 @@ with a 401.
 | 6b Gmail add-on (**live**, owner session) | Real Apps Script test deployment in Gmail: stale-token 401 → reconnect → token paste → analysis → card vs persisted investigation; controlled phishing message; server-side scoring probes | F-21/F-22/F-23 confirmed in production; add-on↔API path verified working |
 | 7 Dependencies/deploy/CI | `npm audit` (6 vulns), clean-room `npm ci` + boot, Dockerfile/render/CI review, JSX parse | F-09/F-12/F-17 confirmed; clean-room install/boot passes on Node 26 |
 | 8 Report | This file | — |
+| 9 Remediation | Batches A+F, B+D, C and E applied, each with its own appendix below | F-01 … F-23 addressed; the live add-on redeploy and the two threat-intelligence keys remain with the owner |
 
-## Recommended remediation batches (not yet applied)
+## Remediation batches — status
+
+| Batch | Findings | State |
+|---|---|---|
+| A — integrity & exposure | F-02, F-04, F-05, F-06 | **applied** (see the Batch A + F appendix) |
+| B — authentication lifecycle | F-07, F-08 | **applied** (see the Batch B + D appendix) |
+| C — wire the UI to the backend | F-03, F-20 | **applied** (see the Batch C appendix) |
+| D — robustness, retention, tests | F-10, F-11, F-12, F-14 | **applied** (see the Batch B + D appendix) |
+| E — hygiene | F-09, F-13, F-16, F-17, F-18 | **applied** (see the Batch E appendix) |
+| F — detection quality | F-19, F-21, F-22, F-23 | **applied** (see the Batch A + F appendix) |
+
+The remaining work is not code: the Gmail add-on in Apps Script has to be redeployed from the current
+`gmail-addon/Code.gs`, and the owner has to paste the VirusTotal and urlscan keys into the two
+staged environment variables. Both are described in the "Still open" section of the last appendix.
+
+## The batches as they were planned
 
 **Batch A — integrity & exposure (do first):** scope static serving to intended assets (F-02);
 sanitise Gmail header reconstruction (F-05); extract href URLs from `parsed.html` in addition to
@@ -625,6 +641,140 @@ PASS  demoted admin old JWT still ADMIN?: expected=403 actual=403 — users=Admi
 - The investigation rows left in production by the audit probes can now be deleted through the API
   (`DELETE /api/investigations/:id`) once an account is signed in; no manual database access is
   needed any more.
+
+---
+
+## Appendix — Batch E applied (2026-12-09): hygiene, supply chain and branch drift
+
+Batch E closes **F-09, F-13, F-16, F-17 and F-18**. It is the last batch of code work; after it
+every finding of this register (F-01 … F-23) has been addressed in the repository.
+
+### F-09 — the vulnerable dependencies are gone
+
+`npm audit` reported **6 advisories (2 high, 4 moderate)** in the locked tree: multer (DoS),
+body-parser (DoS), nodemailer (six advisories, reached through mailparser), qs and ip-address.
+`npm audit fix` updated the lockfile; the tree now reports **0 vulnerabilities**.
+
+| Package | Before | After |
+| --- | --- | --- |
+| multer | 2.0.2 | **2.5.0** |
+| body-parser (via express) | 2.3.0 (express 5.1.0) | **2.4.0** (express 5.2.1) |
+| mailparser | 3.7.4 | **3.15.4** |
+| nodemailer (via mailparser) | ≤ 10.1.3 | **10.6.6** |
+| qs | ≤ 6.16.0 | **6.17.1** |
+| ip-address (via express-rate-limit) | ≤ 10.7.3 | **10.7.7** |
+
+### F-16 — the interface no longer trusts a CDN
+
+The page used to load **five different CDNs** and execute a sixth-party script (Babel Standalone) on
+every visit; Chart.js was loaded but never called, and the two typefaces came from Google Fonts.
+The content security policy had to allow four foreign origins for that.
+
+Now:
+
+| Library | Version | Where |
+| --- | --- | --- |
+| React | 18.3.1 | `assets/vendor/react.production.min.js` |
+| ReactDOM | 18.3.1 | `assets/vendor/react-dom.production.min.js` |
+| Tailwind | 3.4.16 | `assets/vendor/tailwind.js` |
+| Font Awesome | 6.4.0 | `assets/vendor/fontawesome/all.min.css` + `assets/vendor/webfonts/` |
+| jsPDF | 2.5.1 | `assets/vendor/jspdf.umd.min.js` |
+| Plus Jakarta Sans / JetBrains Mono | latin subset | `assets/vendor/fonts/` |
+| Chart.js | — | **removed**, it was never used |
+
+The 13 files are recorded with their SHA-256 in `assets/vendor/SHA256SUMS.txt`, and
+`tools/check-vendor.mjs` verifies them in CI, so a replaced third party file fails the build.
+`tools/vendor-assets.mjs` downloads them again, always pinned to the same exact version.
+
+**The in-browser transpiler is gone as well.** The JSX used to be an inline `<script type="text/babel">`
+block that Babel Standalone compiled in the browser on every page load. The source now lives in
+`dashboard/app.jsx` and is compiled **before** it is served:
+
+```
+dashboard/app.jsx  --(npm run build:dashboard)-->  assets/dashboard.js
+```
+
+`tests/check-dashboard.mjs` parses the source, parses the compiled file, recompiles the source and
+compares the result byte for byte with the committed file, so the two can never drift apart. It also
+fails when `index.html` refers to a third party origin or to a local asset that does not exist.
+
+The content security policy no longer names a single foreign origin:
+
+```
+default-src 'self'; base-uri 'self'; font-src 'self' data:; form-action 'self';
+frame-ancestors 'self'; img-src 'self' data: blob:; object-src 'none';
+script-src 'self' 'unsafe-inline'; script-src-attr 'none'; style-src 'self' 'unsafe-inline';
+upgrade-insecure-requests; connect-src 'self'
+```
+
+`crossOriginResourcePolicy` was changed from `cross-origin` to `same-origin`.
+
+### F-17 — deployment hygiene
+
+- **`.dockerignore` added.** The image no longer carries `node_modules`, a local `.env`, the tests,
+  the audit report, the add-on sources, the dashboard source or the build tools. Previously
+  `COPY . .` would have baked a host `.env` into the image.
+- **The Dockerfile installs from the lockfile** (`npm ci --omit=dev` instead of `npm install`), so the
+  image contains exactly the audited versions. It also runs as the unprivileged `node` user and
+  declares `PORT=3000` / `EXPOSE 3000`, which matches the default of the server instead of the
+  previous mismatch between `EXPOSE 10000` and the server default of 3000.
+- **`render.yaml` no longer declares a free PostgreSQL database.** This was the root cause of the
+  outage in F-01: Render discontinued the free PostgreSQL plan, the blueprint still asked for a
+  `phishshield-db` with `plan: free`, and the service was booted without a `DATABASE_URL`. The
+  database is an external PostgreSQL instance and is now supplied as a secret
+  (`DATABASE_URL`, `sync: false`). The build command is `npm ci`.
+- CI keeps using `npm ci` and now also verifies the vendored assets.
+
+### F-18 — the threat intelligence lookup only accepts a real host name
+
+The check was `^[a-z0-9.-]+$`, which accepted `-bad-.com` and `a..b.com` and passed them to the
+upstream APIs. `normalizeIntelTarget()` now applies the rules of a DNS name: every label has to be
+a valid label (1–63 characters, no leading or trailing hyphen), the name may not be longer than 253
+characters, and the top level domain has to be alphabetic — so an IP address is rejected as well. A
+URL is accepted and reduced to its host. Nine malformed inputs are rejected and four valid ones are
+accepted by a new test.
+
+### F-13 — the branches and the documentation agree again
+
+- `main` was an old partial subset: it had no lockfile, no `gmail-addon/`, no tests and no logo, so
+  cloning the default branch gave a broken project and `npm ci` failed there. `main` now carries the
+  same content as `fullstack`.
+- The interface showed **v2.4** while `package.json` said **3.0.0**. The version is now injected at
+  build time from `package.json`, and the dashboard check fails when the two disagree.
+- The "Source & Deploy" tab no longer documents a made-up Dockerfile (Batch C).
+- The README was rewritten: it documents that `POST /api/v1/analyze-text` expects **`{"raw": "..."}`**
+  (not `{"text": ...}`) and that `POST /api/v1/analyze-eml` expects the file in the field
+  **`emailFile`**, the whole API surface, the environment variables, the external database, the
+  dashboard build and the tests.
+
+### Verification (executed)
+
+| Check | Result |
+| --- | --- |
+| `npm audit` | **0 vulnerabilities** (was 6: 2 high, 4 moderate) |
+| `node --test tests/api.test.js tests/ratelimit.test.js` | 24/24 pass (the new F-18 validation test included) |
+| `node --test tests/analysis.test.js` | 18/18 pass |
+| `node tests/check-dashboard.mjs` | 12 checks, 0 failed |
+| `node tools/check-vendor.mjs` | 13 vendor files, 0 failed |
+| `node --check server.js` | OK |
+| `GET /assets/...` for every asset the page uses | 200, correct content type |
+| `GET /assets/../server.js` and `GET /assets/vendor/../../server.js` | **404** — the mount cannot leave its directory |
+| The served content security policy | no third party origin |
+| Browser: reload, every tab, analyze a sample, generate the PDF report | no console error, **0 external requests** (16 requests, all to the local origin), the PDF report was produced (10,939 bytes) |
+
+The page shrank from 2,050 lines / ~120 KB of inline JSX to 100 lines / 3.8 KB of HTML plus a
+compiled 94 KB script that is cached by the browser.
+
+### Still open after this batch
+
+- The Gmail add-on in Apps Script still runs the **old** code until it is re-deployed (F-04/F-21/F-22/F-23
+  are fixed on the server side, but the add-on has to send the raw message and use the new
+  disconnect endpoint).
+- The live VirusTotal/urlscan verdicts still need the owner's API keys; the dashboard now shows the
+  honest `NOT_CONFIGURED` state until they are set.
+- The Docker build itself could not be executed: Docker is not installed on this machine. The
+  Dockerfile and the `.dockerignore` were reviewed statically, and the image contents follow from
+  them.
 
 ---
 
