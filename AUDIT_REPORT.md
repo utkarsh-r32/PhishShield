@@ -596,22 +596,65 @@ Batches B, C, D and E remain unapplied.
 - The add-on result card no longer silently drops findings after the fifth one (it lists eight and
   counts the remainder), and a result without a score is shown as `— / 100` instead of `0 / 100`.
 
+### Lookalike detection — first implementation was caught by the original harness, then fixed
+
+Re-running the original audit harness (`audit-db.mjs`) against the patched server showed that
+`paypa1-secure.xyz` was **not** flagged as a typosquat: the first implementation folded the label
+once (`1 → i`), which turns `paypa1` into `paypai` and hides the substitution. The same harness
+also exposed that short brand tokens collide with ordinary words (`mail`≈`gmail`, `usps`≈`ups`,
+`dell`≈`dhl`, `amazon`≈`amd`, `stackoverflow`≈`slack`, `wellsfargo`≈`dell`, `icicibank`≈`citibank`).
+
+The detector was rebuilt:
+
+- **lookalike-aware comparison** — `charsEquivalent()` treats `1 ≡ {i, l}`, `0 ≡ o`, `3 ≡ e`,
+  `@ ≡ a`, … as equal, and the edit distance uses it, so `paypa1` is at distance 0 from `paypal`
+  and `m1crosoft` from `microsoft`;
+- **word splitting** — each hostname label is split on `-`, `_` and `.`, so `paypa1-secure` is
+  compared as `paypa1` and `secure`;
+- **distance limits by token length** — 0 for tokens shorter than 6 characters (so `mail` is not
+  `gmail`), 1 up to 8 characters, 2 from 9 characters;
+- **prefix rule** — a brand glued to other words (`paypa1secure`) is caught, but only on an exact
+  lookalike match, which keeps `stackoverflow`/`slack` and `wellsfargo`/`dell` clean;
+- **generic keywords** (`company`, `corporate`, `university`, `government`) only count when they are
+  **misspelled** (`cornpany`), so an ordinary `acmecompany.example` is not flagged;
+- `icici.com` was added to the official ICICI Bank domains, and the remaining official Google
+  domains (`googlesyndication.com`, `googletagmanager.com`, …) were added.
+
+**False-positive check (new, `falsepositive-check.mjs`): 132 legitimate domains → 0 flagged**,
+while all 8 phishing samples are still detected. The original harness now reports
+`paypa1-secure.xyz` as `isTyposquat: true, isBrandImpersonation: true (PayPal)` and the
+HTML-only sample rose from 15 to 40 points.
+
+**Re-running the original harness with a clean account state** (`analyst@audit.local` had been
+deactivated by an earlier run of the harness itself, which had made three checks pass for the
+wrong reason) now shows the known, still-open **F-07**: the JWT survives logout and account
+deactivation. That is Batch B and was already reported as confirmed; it is not a regression —
+no authentication code was touched by this batch (the diff contains no auth changes).
+
 ### Verification (executed)
 
-**New unit suite — `tests/analysis.test.js`, 15/15 pass** (`node --test tests/`):
+**New unit suite — `tests/analysis.test.js`, 18/18 pass** (`node --test tests/`):
 header-injection resistance (3), HTML-only link extraction and scoring (2), suspicious-TLD /
 scam-hostname / brand-impersonation / shortener / credential detection (5), legitimate brand
 domains not flagged (1), `Reply-To` mismatch correctness (2), threshold classification (1), the
-reference phishing email is no longer SAFE (1), a legitimate message stays SAFE with score 0 (1).
+reference phishing email is no longer SAFE (1), a legitimate message stays SAFE with score 0 (1),
+the classic typosquat hostnames of the old six-token regex are detected (1), a brand glued to other
+words is detected (1), official Google infrastructure is not flagged (1).
 
 **Full local API battery — 29/29 pass** against the patched server on an embedded PostgreSQL
-(`verify-batch-af.mjs`):
+(`verify-batch-af.mjs`, Node 26 and Node 20):
 static-exposure probes (13 — all previously exposed paths now 404, app shell and logo still served,
 JSON 404 for unknown API routes), login (1), scoring (3 — reference phish now **HIGH RISK 60** with
 the `Phishing Keyword in Link Hostname` factor, legitimate mail **SAFE 0**, HTML-only link extracted),
 Gmail lifecycle (7 — token issued, `status` accepts it, raw analysis scores the phish, CRLF injection
 cannot forge SPF or add `Bcc`, invalid token rejected, `disconnect` revokes the presented token, the
 revoked token is rejected afterwards), plus logout/ownership checks from the earlier harnesses.
+
+**Original audit harness re-run (`audit-db.mjs`, 29 checks)** — 26 PASS, 1 FAIL (the harness tries
+to create `analyst@audit.local`, which already exists from an earlier run: expected 201, got 409),
+2 FAIL-STALENESS that reproduce the known open **F-07** (JWT survives logout and deactivation) once
+the stale test account is reactivated, and the 2 `VULN-CONFIRMED` lines that describe the **old**
+add-on disconnect path (the live add-on still runs the old code until it is redeployed).
 
 **Add-on simulation — 21/21 pass** (`codegs-sim-batchaf.mjs`, VM simulation of the real `Code.gs`):
 home card without a token shows the connect card (1), the home card now **validates** the token

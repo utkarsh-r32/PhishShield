@@ -134,6 +134,44 @@ test('brand impersonation is detected', () => {
   assert.ok(analyzeUrl('http://paypal.com.evil.xyz/').isBrandImpersonation);
 });
 
+test('the classic typosquat hostnames are detected', () => {
+  // the six tokens of the old regex: paypa1, micros0ft, cornpany, g00gle,
+  // sec-login, verify-account
+  const cases = [
+    ['http://paypa1-secure.xyz/track', 'paypal'],
+    ['http://micros0ft-support.com/', 'microsoft'],
+    ['http://g00gle-verify.net/', 'google'],
+    ['http://cornpany-invoice.top/', 'company']
+  ];
+
+  for (const [url, expected] of cases) {
+    const result = analyzeUrl(url);
+    assert.ok(
+      result.isBrandImpersonation || result.scamHostname,
+      url + ' must be flagged (brand hits: ' + JSON.stringify(result.brandHits) + ')'
+    );
+    if (expected === 'company') {
+      assert.ok(result.scamHostname, url + ' must be flagged as a generic keyword');
+    } else {
+      assert.ok(
+        result.brandHits.some(h => h.brand.toLowerCase().includes(expected)),
+        url + ' must be attributed to ' + expected + ': ' + JSON.stringify(result.brandHits)
+      );
+    }
+  }
+});
+
+test('a brand name glued to other words is detected', () => {
+  assert.ok(analyzeUrl('http://paypa1secure-login.com/').isBrandImpersonation);
+  assert.ok(analyzeUrl('http://microsoftonline-fake.example/').isBrandImpersonation);
+});
+
+test('official Google infrastructure is not flagged', () => {
+  assert.equal(analyzeUrl('https://googlesyndication.com/x').isBrandImpersonation, false);
+  assert.equal(analyzeUrl('https://ssl.gstatic.com/x').isBrandImpersonation, false);
+  assert.equal(analyzeUrl('https://googletagmanager.com/x').isBrandImpersonation, false);
+});
+
 test('URL shorteners and embedded credentials are detected', () => {
   assert.equal(analyzeUrl('http://bit.ly/xyzreset').isShortener, true);
   assert.equal(analyzeUrl('http://user:pass@evil.example/').hasCredentials, true);
