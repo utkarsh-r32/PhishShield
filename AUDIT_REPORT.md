@@ -1324,6 +1324,17 @@ The publish path is a setting of the Render service, not a file of the repositor
 Until that setting is changed, the static service keeps serving the repository root. Everything
 else — the landing page, the check, the CI step and the documentation — is in place and pushed.
 
+`tools/probe-static-site.mjs` checks the result without a secret. Against the service as it stands
+it reports **4 passed, 15 failed** — every file of the repository is still served. After the publish
+path is switched it has to report **19 passed, 0 failed**:
+
+```
+node tools/probe-static-site.mjs https://phishshield-ajq8.onrender.com
+```
+
+All four remaining owner actions are written down in `OWNER_ACTIONS.md`, each with the exact place
+in the dashboard and the check that proves it worked.
+
 ### An honest note on the severity
 
 The GitHub repository is public, so the server source was readable there in any case. What the

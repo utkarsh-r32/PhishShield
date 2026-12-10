@@ -226,6 +226,7 @@ service container, and audits the dependencies on every push to `main` and `full
 npm ci
 node --check server.js
 node tests/check-dashboard.mjs
+node tools/check-static-site.mjs
 node --test tests/analysis.test.js
 node --test tests/api.test.js tests/ratelimit.test.js
 ```
@@ -233,8 +234,19 @@ node --test tests/api.test.js tests/ratelimit.test.js
 The integration tests need a PostgreSQL database. They use `DATABASE_URL` (default
 `postgresql://postgres:password@localhost:55432/phishshield_test`) and `TEST_PORT` (default 3199).
 
+Two probes check a running deployment and need no secret:
+
+```bash
+node tools/probe-production.mjs https://phishshield-app.onrender.com   # the application
+node tools/probe-static-site.mjs https://phishshield-ajq8.onrender.com  # the static landing page
+```
+
 ## Audit
 
 [`AUDIT_REPORT.md`](./AUDIT_REPORT.md) contains the full audit of this project, the findings
-register (F-01 … F-23) and the appendices that document every remediation batch with the evidence
+register (F-01 … F-25) and the appendices that document every remediation batch with the evidence
 that was gathered.
+
+[`OWNER_ACTIONS.md`](./OWNER_ACTIONS.md) lists the four steps that are left and that need the owner
+of the deployment: the publish path of the static service, the two threat-intelligence keys, the
+redeploy of the Gmail add-on in Apps Script, and the sign-in on the live dashboard.
