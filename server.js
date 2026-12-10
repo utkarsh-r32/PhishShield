@@ -228,6 +228,10 @@ const {
   buildRawEmailFromFields
 } = require('./lib/analysis.js');
 
+// The threat intelligence keys come from the environment and are usually
+// pasted by hand, so they are normalised before they reach a provider.
+const { normalizeApiKey } = require('./lib/api-keys.js');
+
 async function ensureDatabase() {
   if (!process.env.DATABASE_URL) {
     console.warn('DATABASE_URL is not set. PostgreSQL features are unavailable.');
@@ -1013,20 +1017,28 @@ app.get('/api/intel/domain', authRequired, async (req, res) => {
   }
   const result = { domain, virustotal: null, urlscan: null };
 
-  if (process.env.VIRUSTOTAL_API_KEY) {
+  // A key that was pasted into a dashboard often carries a trailing newline or a
+  // stray space. VirusTotal tolerates that, urlscan does not: it answers
+  // "Invalid API key format" for anything that is not exactly a UUID. The keys
+  // are therefore trimmed once, and a value that consists only of whitespace
+  // counts as "not configured".
+  const virustotalKey = normalizeApiKey(process.env.VIRUSTOTAL_API_KEY);
+  const urlscanKey = normalizeApiKey(process.env.URLSCAN_API_KEY);
+
+  if (virustotalKey) {
     try {
       const r = await fetch('https://www.virustotal.com/api/v3/domains/' + encodeURIComponent(domain), {
-        headers: { 'x-apikey': process.env.VIRUSTOTAL_API_KEY, accept: 'application/json' }
+        headers: { 'x-apikey': virustotalKey, accept: 'application/json' }
       });
       result.virustotal = { status: r.ok ? 'LIVE_API_SUCCESS' : 'API_ERROR', data: await r.json() };
     } catch (e) { result.virustotal = { status: 'API_ERROR', error: e.message }; }
   } else result.virustotal = { status: 'NOT_CONFIGURED' };
 
-  if (process.env.URLSCAN_API_KEY) {
+  if (urlscanKey) {
     try {
       const q = encodeURIComponent('domain:' + domain);
       const r = await fetch('https://urlscan.io/api/v1/search/?q=' + q, {
-        headers: { 'API-Key': process.env.URLSCAN_API_KEY, accept: 'application/json' }
+        headers: { 'API-Key': urlscanKey, accept: 'application/json' }
       });
       result.urlscan = { status: r.ok ? 'LIVE_API_SUCCESS' : 'API_ERROR', data: await r.json() };
     } catch (e) { result.urlscan = { status: 'API_ERROR', error: e.message }; }

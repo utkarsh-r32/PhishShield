@@ -44,7 +44,9 @@ jobs:
         run: |
           node --check server.js
           node --check lib/analysis.js
+          node --check lib/api-keys.js
           node --check tests/analysis.test.js
+          node --check tests/api-keys.test.js
           node --check tests/api.test.js
 
       - name: Check that the dashboard script parses
@@ -58,6 +60,9 @@ jobs:
 
       - name: Run the analysis unit tests
         run: node --test tests/analysis.test.js
+
+      - name: Run the API key unit tests
+        run: node --test tests/api-keys.test.js
 
       - name: Run the API integration tests
         run: node --test tests/api.test.js tests/ratelimit.test.js

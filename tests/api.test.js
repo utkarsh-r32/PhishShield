@@ -112,7 +112,11 @@ test.before(async () => {
       // The suite signs in many times; the production limits are covered by
       // the dedicated rate limit check instead.
       RATE_LIMIT_MAX: '5000',
-      AUTH_RATE_LIMIT_MAX: '500'
+      AUTH_RATE_LIMIT_MAX: '500',
+      // A key that is only whitespace is no key: the server must treat it as
+      // "not configured" and must not call a provider with it.
+      VIRUSTOTAL_API_KEY: '   ',
+      URLSCAN_API_KEY: '\n  \n'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -474,6 +478,28 @@ test('the threat intelligence lookup only accepts a real host name (F-18)', asyn
     headers: withCookie(cookie)
   });
   assert.equal(url.json.domain, 'paypa1-verify-account.com');
+});
+
+test('a key that is only whitespace counts as not configured (F-24)', async () => {
+  /*
+   * The suite starts the server with a whitespace key in the environment.
+   * A pasted key often carries a trailing newline, and urlscan answers
+   * "Invalid API key format" for a key that is not exactly a UUID. The server
+   * must therefore trim the key, and must not call a provider at all when
+   * nothing but whitespace is left.
+   */
+  const login = await call('POST', '/api/auth/login', {
+    body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD }
+  });
+  const cookie = cookieFrom(login);
+
+  const res = await call('GET', '/api/intel/domain?domain=example.com', {
+    headers: withCookie(cookie)
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.json.virustotal.status, 'NOT_CONFIGURED', 'a whitespace key is no key');
+  assert.equal(res.json.urlscan.status, 'NOT_CONFIGURED', 'a whitespace key is no key');
 });
 
 // ============================================================

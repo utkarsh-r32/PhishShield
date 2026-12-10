@@ -9,7 +9,7 @@
     "dev": "node --watch server.js",
     "build:dashboard": "node tools/build-dashboard.mjs",
     "check:dashboard": "node tests/check-dashboard.mjs",
-    "test": "node --test tests/analysis.test.js && node --test tests/api.test.js tests/ratelimit.test.js"
+    "test": "node --test tests/analysis.test.js tests/api-keys.test.js && node --test tests/api.test.js tests/ratelimit.test.js"
   },
   "engines": {
     "node": ">=20"
