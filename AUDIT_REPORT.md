@@ -1543,8 +1543,35 @@ The Apps Script project was opened in a browser with a live Google session and i
 | a second deployment, created 10 Dec 2026 at 22:22 | `AKfycbwQEZi1CEuv_YWXcwAufL2Hthje-448knT8z2Nry57OhNtsa01B7IelSBXiWeebcu98`, type **Web app**, “Execute as Me”, “Anyone with a Google Account”. The project has no `doGet`/`doPost`, so its `/exec` address answers **404** — it is of no use to the add-on |
 
 So the code side of the add-on is closed: the installed add-on runs the audited source, and that
-source calls the route the live server answers with 200. What is left is one **live run** in Gmail,
-which needs the owner's account.
+source calls the route the live server answers with 200.
+
+### The add-on, run live in Gmail — F-04 closed end to end
+
+The installed add-on was opened in Gmail (the side panel carries the deployment id
+`AKfycbyXLHxOGLpvjg7-Zt5AyOVJhhXcU4DOMD8yB1861Y0:2`), and the whole flow was executed against the
+live deployment:
+
+| Step | What happened |
+| --- | --- |
+| the home card | **✓ CONNECTED** — “PhishShield is connected to this Google account” |
+| a message was opened | the contextual card appeared: **ANALYZE WITH PHISHSHIELD** |
+| the analysis was started | the result card was rendered by the add-on: **Security Analysis Result**, status **SAFE**, risk score **20 / 100**, key finding *“From & Return-Path Domain Mismatch — the visible sender domain ‘render.com’ differs from the Return-Path domain ‘bounces.render.com’”*, with a *VIEW FULL INVESTIGATION* link |
+| **DISCONNECT PHISHSHIELD** in the add-on | the panel went back to **CONNECT YOUR ACCOUNT** (the token was cleared from the add-on) |
+| the server, in the same moment | exactly that connection went from `revoked: false` to `revoked: true`; `activeCount` **1 → 0** |
+| the same token afterwards | `POST /api/v1/analyze-gmail` → **401** — the token is dead |
+
+That is the finding F-04 in its entirety: the add-on authenticates with its Bearer token, and its
+disconnect revokes **only that connection** and leaves the token unusable. The old add-on called
+the cookie authenticated `/api/integrations/gmail/revoke`, got a **401**, and the token survived —
+which is what the two open lines of the original harness recorded. The installed add-on now calls
+the route that works, and the live run proves it.
+
+The token never entered a chat, a file or a commit: it was generated in the dashboard, copied
+inside the browser and pasted into the add-on. Every check above was executed in the browser and
+only the status codes were read back.
+
+The three investigations that this run left in the production database were deleted afterwards:
+**0 investigations, 0 active Gmail connections.**
 
 ### The threat-intelligence keys — the wiring is proven, the values are not
 
@@ -1576,6 +1603,36 @@ the owner; the server side of that step is done and proven.
 After that redeploy the live probes still pass: **38/38** against the API, **26/26** against the
 static site.
 
+### A real defect that this exposed: the keys were sent untrimmed
+
+The first replacement attempt still failed at urlscan, so the server side was examined: the key
+was handed to the provider exactly as it came out of the environment. A key that is pasted into a
+dashboard form carries a trailing newline more often than not, and the two providers treat that
+differently — **VirusTotal tolerates it, urlscan does not**: urlscan validates the key strictly
+and answers `Invalid API key format` for anything that is not exactly a UUID.
+
+The keys are now normalised once, in `lib/api-keys.js`: the surrounding whitespace is removed, and
+a value that consists only of whitespace counts as *not configured* instead of being sent to a
+provider. Two tests pin it — a unit test for the normalisation (4 cases) and an integration test
+that boots the server with a whitespace key and requires both providers to be reported as
+`NOT_CONFIGURED`. The fix is live (the deployed `package.json` carries it).
+
+With the fix deployed, **VirusTotal is live**:
+
+```
+GET /api/intel/domain?domain=example.com
+
+virustotal -> LIVE_API_SUCCESS   (example.com: 60 harmless, 0 malicious, 32 undetected,
+                                  the full analysis of all 90 engines)
+urlscan    -> API_ERROR           Invalid API key format
+```
+
+urlscan still rejects its value, and now it is certain that this is **not** a whitespace problem:
+the value in the environment simply is not a UUID. urlscan.io issues the key as a UUID on
+*Settings & API* (a *New API key* button); a key without its dashes, or a key of another
+provider, is refused with exactly this error. Replacing that one value is the last step of the
+audit and belongs to the owner.
+
 ### The original harnesses, re-run against the final commit
 
 ```
@@ -1587,12 +1644,13 @@ falsepositive-check.mjs    -> checked: 132 legitimate domains, flagged: 0 — mi
 
 ### What is left for the owner
 
-Two items, both of which need the owner's own account or credential — see `OWNER_ACTIONS.md`:
+**One** item, and it needs the owner's own credential — see `OWNER_ACTIONS.md`:
 
-1. replace the two saved threat-intelligence values with the real ones (VirusTotal: 64 hex
-   characters, urlscan: the full UUID) and save — the wiring is proven, only the values are wrong;
-2. sign in again (the sessions of the audit have expired) and run the add-on once in Gmail: a fresh
-   token from **Connect Gmail**, one analysis, then **Disconnect** — the live check of the add-on.
+> paste the **urlscan.io API key** (the UUID from *Settings & API*) into the `URLSCAN_API_KEY` row
+> of the web service and save.
 
-Everything else of the audit — the code, the tests, the CI, the deployment, the documentation and
-the static site — is done, committed and pushed.
+Everything else is done and proven against the live deployment: the static site publishes only
+`site/` (**26/26**), the API passes every live probe (**38/38**), the add-on analyses a message
+and disconnects cleanly (the proof above), VirusTotal answers with real verdicts, the production
+database is empty (**0 investigations, 0 active Gmail connections**), the CI is green and every
+change is committed and pushed to `fullstack` and `main`.

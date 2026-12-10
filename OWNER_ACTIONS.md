@@ -4,7 +4,7 @@ Everything that is left needs an account, a credential or a setting of a dashboa
 be done from the repository. Nothing below asks you to paste a secret into a chat.
 
 All the code work is finished, committed and pushed. The CI is green, the deployment is healthy and
-the audit report is complete. **Two** items are the remainder; the other two of the original four
+the audit report is complete. **One** item is the remainder; the other three of the original four
 are done and documented below.
 
 ---
@@ -56,80 +56,65 @@ The production database was cleaned afterwards: **0 investigations, 0 active Gma
 
 ---
 
-## 1. Render — the two threat-intelligence keys (the values have to be replaced)
+## 1. Render — the urlscan.io API key (the last open step)
 
-The rows `VIRUSTOTAL_API_KEY` and `URLSCAN_API_KEY` exist in the environment of the web service.
-They were filled and saved, the service rebuilt and redeployed — so the wiring is proven: the Intel
-route now talks to both providers instead of answering `NOT_CONFIGURED`.
+The row `VIRUSTOTAL_API_KEY` is **done**: the Intel route answers `LIVE_API_SUCCESS` with the real
+VirusTotal verdicts for `example.com` (60 harmless, 0 malicious, 32 undetected across all 90
+engines).
 
-**But both providers reject the values that are saved there:**
+The row `URLSCAN_API_KEY` is **not**: urlscan answers
 
 ```
-GET /api/intel/domain?domain=example.com
-
-virustotal -> API_ERROR  WrongCredentialsError: Wrong API key
-urlscan    -> API_ERROR  Invalid API key format
+urlscan -> API_ERROR   Invalid API key format
 ```
 
-The saved values are not valid API keys (both were 32 characters long — a VirusTotal key is 64 hex
-characters, a urlscan key is a UUID with dashes). Replace them:
+The server side is proven — the environment variable is read, sent to urlscan and the answer is
+passed through unchanged — and the value is not a whitespace problem either (the server now trims
+the key before it is sent). **The value that is stored there simply is not a urlscan key.**
 
-> Render dashboard → **phishshield-app** → **Environment** → **Edit** → paste the two keys →
-> **Save, rebuild, and deploy**
+urlscan.io issues the key as a **UUID**, on *Settings & API* (button *New API key*). A key without
+its dashes, a key of another provider or a placeholder is refused with exactly this error.
 
-The dashboard is open on that page and the two rows are staged for editing. The keys are free:
-create an account at [virustotal.com](https://www.virustotal.com/gui/my-apikey) and at
-[urlscan.io](https://urlscan.io/user/signup/) and take the API key from the account page —
-VirusTotal: 64 hex characters, urlscan: the full UUID **including the dashes**. Paste them into
-Render yourself — never into a chat, a file in the repository or a commit.
+> Render dashboard → **phishshield-app** → **Environment** → **Edit** → paste the urlscan key into
+> the `URLSCAN_API_KEY` row → **Save, rebuild, and deploy**
 
-**How to check it afterwards:** sign in to the dashboard, open the **Intel** tab, look up
-`example.com`. The result has to carry the verdicts of VirusTotal and URLScan instead of
-`NOT_CONFIGURED` or `API_ERROR`. The server answers `LIVE_API_SUCCESS` for a real domain when both
-keys are in place.
+The dashboard is open on that page. Paste the key yourself — never into a chat, a file in the
+repository or a commit.
+
+**How to check it afterwards:** open the **Intel** tab, look up `example.com`. The result has to
+carry the verdicts of VirusTotal **and** URLScan; the server answers `LIVE_API_SUCCESS` for a real
+domain when both keys are in place.
 
 ---
 
-## 2. Gmail — sign in again, then run the add-on once
+## Done — the Gmail add-on, run live in Gmail
 
-**The code side of this step is already done.** The `Code.gs` in the Apps Script editor is
-byte-for-byte the repository file (both 28 829 bytes, same hash — checked in the browser against
-`raw.githubusercontent.com/…/main/gmail-addon/Code.gs`), and the add-on runs from the **test
-deployment** `AKfycbyXLHxOGLpvjg7-Zt5AyOVJhhXcU4DOMD8yB1861Y0`, which is set to **“Test latest
-code”** — a test deployment always runs the current source, so **no new version has to be cut**.
+The code side was done before (the `Code.gs` in the Apps Script editor is byte-for-byte the
+repository file — 28 829 bytes, same hash — and the add-on runs from the test deployment
+`AKfycbyXLHxOGLpvjg7-Zt5AyOVJhhXcU4DOMD8yB1861Y0`, which is set to **“Test latest code”**).
 
-What is missing is the **live run**: the add-on has not been executed since the audit
-(the execution log ends on 8 Dec 2026, 23:47). The last check of the live flow therefore still
-refers to the old add-on.
+The live run was executed afterwards, in Gmail, against the live deployment:
 
-Two sign-ins are needed first — the sessions of the audit have expired:
+| Step | Result |
+| --- | --- |
+| the home card | **✓ CONNECTED** |
+| a message was opened | the contextual card appeared: **ANALYZE WITH PHISHSHIELD** |
+| the analysis | the add-on rendered the result card: **SAFE**, **20 / 100**, key finding *“From & Return-Path Domain Mismatch”*, *VIEW FULL INVESTIGATION* |
+| **DISCONNECT PHISHSHIELD** | the panel went back to **CONNECT YOUR ACCOUNT**, the token was cleared from the add-on |
+| the server | exactly that connection was revoked, `activeCount` **1 → 0** |
+| the same token afterwards | `POST /api/v1/analyze-gmail` → **401** — the token is dead |
 
-> 1. **PhishShield** — open `https://phishshield-app.onrender.com/` in the Brave window and sign in
->    with the administrator account. (The session of the audit browser has expired, so the Intel
->    check of action 1 and the token below need a fresh one.)
-> 2. **Google** — open `https://mail.google.com/mail/u/0/#inbox` in the same window and sign in as
->    `ur0185@srmist.edu.in` (the Gmail account in which the add-on is installed). Google asks for
->    the password and possibly a second factor; that part is yours alone.
->
-> Then, in Gmail:
->
-> 3. Open any message and run **PhishShield** from the add-on.
-> 4. Paste a **fresh** connection token into the add-on's *PhishShield Connection Token* field.
->    The token comes from the dashboard: **Connect Gmail** on the *Gmail Integration* card, then
->    **Copy**. It is shown exactly once and goes browser → clipboard → add-on, never into a chat.
-> 5. Run **ANALYZE WITH PHISHSHIELD** on the message.
-> 6. Run **Disconnect** in the add-on.
-
-**How to check it afterwards:** after *Disconnect*, the dashboard has to show **0 active
-connections** and the token has to be dead. The deployed add-on calls
-`POST /api/integrations/gmail/disconnect` with its Bearer token; that call answers **200** against
-the live server and revokes exactly that one connection (both proved against production). A token
-that was revoked in the dashboard has to make the add-on fail with a 401.
+That is F-04 in full: the add-on's disconnect revokes **only its own connection** and the token
+becomes unusable. The token went browser → clipboard → add-on and never entered a chat, a file or
+a commit. The production database was cleaned afterwards: **0 investigations, 0 active Gmail
+connections**.
 
 **Note:** the Apps Script project also has a *web app* deployment (`AKfycbwQEZi1CEuv_…`, created on
 10 Dec 2026 at 22:22). It is of no use to the add-on — the project has no `doGet`/`doPost`, so its
 `/exec` address answers **404** — and it can be deleted in *Deploy → Manage deployments → archive*
 if it should not stay.
+
+---
 
 ---
 
@@ -188,10 +173,10 @@ factors` in `tests/analysis.test.js`), so it cannot drift away from the code.
 | Live probes against the deployment | **38/38** pass |
 | The static landing page | **live** at `https://phishshield-site.onrender.com`, publishes `site/` only, **26/26** |
 | The live dashboard | **verified** in a signed-in session, repeatable as `tools/e2e-ui.mjs` (**29/29**) |
-| The Gmail add-on source | correct; the deployment is action 2 |
+| The Gmail add-on source | correct, and **run live in Gmail**: analysis 20/100 SAFE, then **Disconnect** → the connection was revoked, `activeCount` 1 → 0, the token answers **401** |
 | The Apps Script project | inspected in a signed-in Google session: the source is byte-for-byte the repository file, the add-on runs from the test deployment `AKfycby…` (“Test latest code”) |
-| The threat-intelligence keys | **saved and wired** (the Intel route reaches both providers), but both providers reject the values → action 1 |
-| The dashboard session | **expired** — a fresh sign-in is needed for action 1 and action 2 |
+| The threat-intelligence keys | VirusTotal **live** (`LIVE_API_SUCCESS`, real verdicts); urlscan refuses the value that is stored there → action 1 |
+| The API keys are trimmed | `lib/api-keys.js` — a pasted key keeps its value but loses the whitespace; a whitespace-only key counts as *not configured* (4 unit tests + 1 integration test) |
 | The audit report | `AUDIT_REPORT.md`, findings F-01 … F-25 |
 | The reference phishing message | **100 / CRITICAL / seven factors**, pinned by a test |
 | The production data | **clean**: 0 investigations, 0 active Gmail tokens |

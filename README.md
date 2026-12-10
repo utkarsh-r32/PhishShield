@@ -198,12 +198,14 @@ The raw message is preferred because it carries the headers and attachments the 
 cannot inject additional headers.
 
 `GET /api/intel/domain` answers `NOT_CONFIGURED` for a source whose API key is not set. It never
-invents a verdict.
+invents a verdict. The keys are trimmed before they are sent, so a value that was pasted with a
+trailing newline still works (`lib/api-keys.js`).
 
 ## Project files
 
 - `server.js` — Express API, authentication, Gmail integration, and database setup.
 - `lib/analysis.js` — Email analysis and scoring library (no database, no HTTP). The **only** scorer.
+- `lib/api-keys.js` — Normalisation of the threat intelligence API keys (trimming, empty check).
 - `dashboard/app.jsx` — The source of the web interface.
 - `assets/dashboard.js` — The compiled interface that is served.
 - `assets/vendor/` — The third party libraries and fonts that the interface uses.
