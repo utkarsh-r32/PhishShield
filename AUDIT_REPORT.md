@@ -1450,3 +1450,64 @@ The GitHub repository is public, so the server source was readable there in any 
 publish path added was an uncontrolled file surface (thousands of `node_modules` files), the audit
 report, and a second copy of the dashboard that cannot work. The landing page removes all three
 and gives the project a proper front door.
+
+---
+
+## Appendix — The state of the deployment at the end of the audit (2026-12-10)
+
+Everything below was executed after the last commit (`278c9a2`, "Publish the landing page and
+nothing else"), against the live services.
+
+### The two services
+
+| Service | Address | State |
+| --- | --- | --- |
+| `phishshield-app` (Node, branch `fullstack`) | https://phishshield-app.onrender.com | **HEALTHY**, database connected |
+| `PhishShield Site` (static, branch `main`, publish directory `site`) | https://phishshield-site.onrender.com | **live**, publishes two files |
+
+```
+GET https://phishshield-app.onrender.com/health
+  -> 200 {"status":"HEALTHY","database":"connected","timestamp":"2026-12-10T14:28:52.525Z"}
+```
+
+### The probes, re-run against the deployment
+
+```
+node tools/probe-production.mjs https://phishshield-app.onrender.com   -> 38 passed, 0 failed
+node tools/probe-static-site.mjs                                       -> 26 passed, 0 failed
+```
+
+The static site was deployed a second time after the change (the commit `278c9a2`) and still
+answered **404** for all 20 repository paths — the new service does not collect old objects the way
+the old one did.
+
+### The environment of the web service
+
+The two threat-intelligence rows were **not** actually present in the environment (they had been
+staged on the static service, which no longer exists). They were added again to the web service and
+left empty for the owner to fill:
+
+```
+ADMIN_EMAIL, ADMIN_PASSWORD, COOKIE_SECURE, DATABASE_URL, JWT_SECRET, NODE_ENV,
+VIRUSTOTAL_API_KEY (empty), URLSCAN_API_KEY (empty)
+```
+
+The service was rebuilt and redeployed by that change; `/health` answered **HEALTHY** afterwards and
+the 38 live probes still pass. No value of any row was read by the audit — the two key rows are
+empty, and the other six are the owner's own secrets.
+
+### The production data
+
+The audit leaves nothing behind in production: **0 investigations** and **0 active Gmail
+connection tokens** (the seven rows of the audit probes and the four tokens of the earlier sessions
+were deleted and revoked).
+
+### What is left for the owner
+
+Two steps, both of which need the owner's own account or credential — see `OWNER_ACTIONS.md`:
+
+1. paste the VirusTotal and urlscan keys into the two rows above;
+2. sign in to Google and redeploy the Apps Script add-on from `gmail-addon/Code.gs`.
+
+Everything else of the audit — the code, the tests, the CI, the deployment, the documentation and
+the static site — is done, committed and pushed.
