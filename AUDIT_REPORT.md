@@ -1502,6 +1502,41 @@ The audit leaves nothing behind in production: **0 investigations** and **0 acti
 connection tokens** (the seven rows of the audit probes and the four tokens of the earlier sessions
 were deleted and revoked).
 
+### The add-on's disconnect, proven against production
+
+F-04 was closed in the code: the add-on calls `POST /api/integrations/gmail/disconnect` with its
+Bearer token, and that route revokes **only** the connection that presented the token. The server
+half of it was executed against the live deployment (the token stayed inside the browser and was
+never printed):
+
+```
+POST /api/integrations/gmail/connect                 -> 200   (a token was issued)
+POST /api/integrations/gmail/disconnect  (Bearer)    -> 200   (no cookie, exactly what the add-on sends)
+POST /api/v1/analyze-gmail             (same token)  -> 401   (the token is dead)
+GET  /api/integrations/gmail/connections              -> activeCount 0, every connection revoked
+```
+
+What is still missing is only the **deployed** add-on: the version in Apps Script still calls the
+older `/api/integrations/gmail/revoke`, which is cookie-authenticated and therefore answers 401 to
+an add-on. That is exactly what the two open lines of the original harness show:
+
+```
+VULN-CONFIRMED  add-on Bearer revoke (disconnectPhishShield path): expected=200 secure / actual=401
+VULN-CONFIRMED  gmail token survives add-on disconnect attempt:    expected=401 / actual=200
+```
+
+Those two lines are written against the *old* add-on path. The repository's add-on calls the route
+that the live server answers with 200, as the two probes above show.
+
+### The original harnesses, re-run against the final commit
+
+```
+verify-batch-af.mjs        -> 29/29 checks passed      (fresh database)
+audit-db.mjs               -> 28/30                    (the two lines above; the rest pass)
+codegs-sim-batchaf.mjs     -> total 21, failed 0       (the repository's add-on, simulated)
+falsepositive-check.mjs    -> checked: 132 legitimate domains, flagged: 0 — missed: 0
+```
+
 ### What is left for the owner
 
 Two steps, both of which need the owner's own account or credential — see `OWNER_ACTIONS.md`:
