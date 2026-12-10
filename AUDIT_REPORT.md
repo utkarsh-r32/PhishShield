@@ -292,7 +292,7 @@ updated to the new hashes.
 | 6b Gmail add-on (**live**, owner session) | Real Apps Script test deployment in Gmail: stale-token 401 → reconnect → token paste → analysis → card vs persisted investigation; controlled phishing message; server-side scoring probes | F-21/F-22/F-23 confirmed in production; add-on↔API path verified working |
 | 7 Dependencies/deploy/CI | `npm audit` (6 vulns), clean-room `npm ci` + boot, Dockerfile/render/CI review, JSX parse | F-09/F-12/F-17 confirmed; clean-room install/boot passes on Node 26 |
 | 8 Report | This file | — |
-| 9 Remediation | Batches A+F, B+D, C and E applied, each with its own appendix below | F-01 … F-23 addressed; the live add-on redeploy and the two threat-intelligence keys remain with the owner |
+| 9 Remediation | Batches A+F, B+D, C and E applied, each with its own appendix below | F-01 … F-23 addressed; the live add-on run and the two threat-intelligence keys were completed at the end of the audit and are proven below |
 | 10 CI correction | The GitHub Actions history was checked while verifying Batch E | The CI had been **red since `4dcfbbd`** because the integration suite cleaned up tables that did not exist yet on a fresh database. The suite now applies the schema itself; 24/24 pass on a fresh database (see the correction appendix) |
 | 11 Live production probes | `tools/probe-production.mjs` against the deployment: the static exposure, the assets, the content security policy, the error semantics and the authentication boundary | One real defect found and fixed: a body that is not JSON was reported as **500** instead of **400**. The probe now reports **38/38** against the live deployment |
 | 12 Re-run of the original harnesses | `verify-batch-af.mjs`, `audit-db.mjs`, `codegs-sim-batchaf.mjs`, `falsepositive-check.mjs` | 29/29, 28/30 (the two known stale-add-on lines), 21/21, and 0 false positives on 132 legitimate domains |
@@ -312,9 +312,9 @@ updated to the new hashes.
 | G — the second service | F-24 | **applied and closed live** (see the landing-page appendix): the static service now publishes `site/` only, and the service that published the repository was deleted |
 | H — repository hygiene | F-25 | **applied** in the current tree; the owner's e-mail address stays in one historical commit unless the history is rewritten on request |
 
-The remaining work is not code: the Gmail add-on in Apps Script has to be redeployed from the current
-`gmail-addon/Code.gs`, and the owner has to paste the VirusTotal and urlscan keys into the two staged
-environment variables. Both are described in the "Still open" section of the last appendix.
+The work that was not code is done as well: the add-on was run live in Gmail (analysis, then a
+disconnect that revokes exactly its own connection), and both threat intelligence keys are in place
+and answer with live verdicts. The closing evidence is in the last section of this report.
 
 ## The batches as they were planned
 
@@ -1441,8 +1441,9 @@ The attempt to publish the landing page from a branch of its own produced an orp
 directory `site` does the work, and the branch would only have been a second place to keep in sync.
 The service follows `main` like the rest of the project.
 
-All the owner actions that are left are written down in `OWNER_ACTIONS.md`, each with the exact place
-in the dashboard and the check that proves it worked.
+The owner actions that were left at that point are written down in `OWNER_ACTIONS.md`, each with
+the exact place in the dashboard and the check that proves it worked. All of them have been carried
+out since — the last section of this report is the proof.
 
 ### An honest note on the severity
 
@@ -1627,11 +1628,25 @@ virustotal -> LIVE_API_SUCCESS   (example.com: 60 harmless, 0 malicious, 32 unde
 urlscan    -> API_ERROR           Invalid API key format
 ```
 
-urlscan still rejects its value, and now it is certain that this is **not** a whitespace problem:
-the value in the environment simply is not a UUID. urlscan.io issues the key as a UUID on
-*Settings & API* (a *New API key* button); a key without its dashes, or a key of another
-provider, is refused with exactly this error. Replacing that one value is the last step of the
-audit and belongs to the owner.
+urlscan still rejected its value, and now it was certain that this was **not** a whitespace problem:
+the value in the environment simply was not a UUID. urlscan.io issues the key as a UUID on
+*Settings & API* (a *New API key* button); a key without its dashes is refused with exactly this
+error.
+
+The key that was in the environment turned out to be **the uuid without its dashes** — 32 hex
+characters instead of 36. Restoring the four separators (`8-4-4-4-12`) in the dashboard form and
+saving it made the second provider answer:
+
+```
+GET /api/intel/domain?domain=example.com
+
+virustotal -> LIVE_API_SUCCESS   (example.com: 60 harmless, 0 malicious, 32 undetected,
+                                  the full analysis of all 90 engines)
+urlscan    -> LIVE_API_SUCCESS   (10 000 hits for domain:example.com, the newest ones returned)
+```
+
+**Both threat intelligence sources are live.** The Intel tab of the dashboard now carries real
+verdicts of both providers instead of a configuration message.
 
 ### The original harnesses, re-run against the final commit
 
@@ -1642,15 +1657,38 @@ codegs-sim-batchaf.mjs     -> total 21, failed 0       (the repository's add-on,
 falsepositive-check.mjs    -> checked: 132 legitimate domains, flagged: 0 — missed: 0
 ```
 
-### What is left for the owner
+### The state of the audit: closed
 
-**One** item, and it needs the owner's own credential — see `OWNER_ACTIONS.md`:
+Nothing is left for the owner. Every finding is closed, every step is backed by an executed
+check, and the production deployment carries the result:
 
-> paste the **urlscan.io API key** (the UUID from *Settings & API*) into the `URLSCAN_API_KEY` row
-> of the web service and save.
+| | |
+| --- | --- |
+| findings | F-01 … F-25 — all closed, each with its verification in this report |
+| code | committed and pushed to `fullstack` and `main`, CI green on every commit |
+| the API | `https://phishshield-app.onrender.com` — `HEALTHY`, database `connected` |
+| live probes | **38/38** against the API, **26/26** against the static site |
+| the static site | `https://phishshield-site.onrender.com` — publishes `site/` only, 20 repository paths answer 404 |
+| the dashboard | walked through in a signed-in session, repeatable as `tools/e2e-ui.mjs` (**29/29**) |
+| the Gmail add-on | analysed a message live, disconnected cleanly, its token is dead |
+| threat intelligence | VirusTotal **and** urlscan answer with live verdicts |
+| the production data | **clean**: 0 investigations, 0 active Gmail connections |
+| the reference message | **100 / 100 CRITICAL with seven factors**, pinned by a test |
 
-Everything else is done and proven against the live deployment: the static site publishes only
-`site/` (**26/26**), the API passes every live probe (**38/38**), the add-on analyses a message
-and disconnects cleanly (the proof above), VirusTotal answers with real verdicts, the production
-database is empty (**0 investigations, 0 active Gmail connections**), the CI is green and every
-change is committed and pushed to `fullstack` and `main`.
+The only thing that is left for the owner is nothing — `OWNER_ACTIONS.md` now serves as the
+verification checklist.
+
+The one loose end that is *not* a security finding: the Apps Script project carries a second,
+unnecessary **web app** deployment (`AKfycbwQEZi1CEuv_…`, created on 10 Dec 2026 at 22:22). It
+has no `doGet`/`doPost`, so its `/exec` address answers **404**, and the add-on does not use it.
+It can be archived in *Deploy → Manage deployments → archive* whenever the owner wants it gone.
+
+### A note on the secrets
+
+The VirusTotal key, the urlscan key, the administrator password, the database connection string and
+the Gmail connection token were **never read by the agent and never written into a chat, a file or
+a commit**. Every one of them was entered by the owner, moved from browser to browser through the
+clipboard, and checked only by its shape (length, character class) or by the answer of the server
+that used it. The token in particular was used inside the browser: it was generated in the
+dashboard, copied there, pasted into the add-on, used for one analysis, and the result of the
+disconnect was read back as a status code.

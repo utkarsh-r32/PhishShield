@@ -1,11 +1,14 @@
 # Owner actions
 
-Everything that is left needs an account, a credential or a setting of a dashboard — none of it can
-be done from the repository. Nothing below asks you to paste a secret into a chat.
+**There is nothing left to do.** Every item that needed the owner's account or credential has been
+carried out and verified against the live deployment; this file is now the record of what was done
+and how to check it again.
+
+Nothing below ever asks you to paste a secret into a chat.
 
 All the code work is finished, committed and pushed. The CI is green, the deployment is healthy and
-the audit report is complete. **One** item is the remainder; the other three of the original four
-are done and documented below.
+the audit report is complete. **All four** of the original items are done and documented below;
+this file is now the record of what was done and how to check it again.
 
 ---
 
@@ -43,7 +46,7 @@ The screens that need a session were verified against the live deployment
 | Analysis | the reference message → **100 / 100**, **CRITICAL**, **seven** factors |
 | Investigations | the investigation is listed as `100 (CRITICAL)` and can be deleted again |
 | Report | the PDF is produced (`application/pdf`, 10 435 bytes) and offered as a download |
-| Threat Intel | both sources answer honestly with `NOT_CONFIGURED` — see action 1 below |
+| Threat Intel | both sources answer with **live verdicts** — VirusTotal and urlscan, see below |
 | Admin Center | the real accounts are listed with their roles |
 | Gmail Integration | the real number of active tokens (0 after the cleanup) |
 | Console / network | 0 console errors, 0 requests to a third party origin |
@@ -56,34 +59,31 @@ The production database was cleaned afterwards: **0 investigations, 0 active Gma
 
 ---
 
-## 1. Render — the urlscan.io API key (the last open step)
+## Done — the two threat-intelligence keys
 
-The row `VIRUSTOTAL_API_KEY` is **done**: the Intel route answers `LIVE_API_SUCCESS` with the real
-VirusTotal verdicts for `example.com` (60 harmless, 0 malicious, 32 undetected across all 90
-engines).
-
-The row `URLSCAN_API_KEY` is **not**: urlscan answers
+Both rows of the web service carry working keys, and the Intel tab answers with the verdicts of
+both providers:
 
 ```
-urlscan -> API_ERROR   Invalid API key format
+GET /api/intel/domain?domain=example.com
+
+virustotal -> LIVE_API_SUCCESS   (example.com: 60 harmless, 0 malicious, 32 undetected,
+                                  the full analysis of all 90 engines)
+urlscan    -> LIVE_API_SUCCESS   (10 000 hits for domain:example.com, the newest ones returned)
 ```
 
-The server side is proven — the environment variable is read, sent to urlscan and the answer is
-passed through unchanged — and the value is not a whitespace problem either (the server now trims
-the key before it is sent). **The value that is stored there simply is not a urlscan key.**
+Two things were wrong on the way there, and both are fixed:
 
-urlscan.io issues the key as a **UUID**, on *Settings & API* (button *New API key*). A key without
-its dashes, a key of another provider or a placeholder is refused with exactly this error.
+| Problem | Fix |
+| --- | --- |
+| the server sent the keys exactly as they came out of the environment, so a pasted key with a trailing newline reached the provider | the keys are trimmed in `lib/api-keys.js`; a whitespace-only value counts as *not configured* (4 unit tests + 1 integration test) |
+| the urlscan key was stored **without its dashes** — 32 hex characters instead of the 36 of a uuid | the separators were restored in the dashboard form; urlscan answers `LIVE_API_SUCCESS` now |
 
-> Render dashboard → **phishshield-app** → **Environment** → **Edit** → paste the urlscan key into
-> the `URLSCAN_API_KEY` row → **Save, rebuild, and deploy**
+The VirusTotal key is 64 hex characters, the urlscan key is the uuid from *Settings & API*
+(`8-4-4-4-12`, **with** the dashes).
 
-The dashboard is open on that page. Paste the key yourself — never into a chat, a file in the
-repository or a commit.
-
-**How to check it afterwards:** open the **Intel** tab, look up `example.com`. The result has to
-carry the verdicts of VirusTotal **and** URLScan; the server answers `LIVE_API_SUCCESS` for a real
-domain when both keys are in place.
+**How to check it:** sign in to the dashboard, open the **Intel** tab, look up `example.com`. The
+result has to carry the verdicts of VirusTotal **and** URLScan.
 
 ---
 
@@ -175,7 +175,7 @@ factors` in `tests/analysis.test.js`), so it cannot drift away from the code.
 | The live dashboard | **verified** in a signed-in session, repeatable as `tools/e2e-ui.mjs` (**29/29**) |
 | The Gmail add-on source | correct, and **run live in Gmail**: analysis 20/100 SAFE, then **Disconnect** → the connection was revoked, `activeCount` 1 → 0, the token answers **401** |
 | The Apps Script project | inspected in a signed-in Google session: the source is byte-for-byte the repository file, the add-on runs from the test deployment `AKfycby…` (“Test latest code”) |
-| The threat-intelligence keys | VirusTotal **live** (`LIVE_API_SUCCESS`, real verdicts); urlscan refuses the value that is stored there → action 1 |
+| The threat-intelligence keys | **both live** — VirusTotal and urlscan answer `LIVE_API_SUCCESS` with real verdicts |
 | The API keys are trimmed | `lib/api-keys.js` — a pasted key keeps its value but loses the whitespace; a whitespace-only key counts as *not configured* (4 unit tests + 1 integration test) |
 | The audit report | `AUDIT_REPORT.md`, findings F-01 … F-25 |
 | The reference phishing message | **100 / CRITICAL / seven factors**, pinned by a test |
