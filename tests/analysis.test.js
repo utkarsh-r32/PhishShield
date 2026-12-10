@@ -260,3 +260,52 @@ test('a plain legitimate message stays SAFE', async () => {
   assert.equal(result.scoring.riskCategory, 'SAFE');
   assert.equal(result.scoring.score, 0);
 });
+
+/*
+ * The reference message that the owner uses for the live check. It is pinned
+ * here, so that the expectation written in OWNER_ACTIONS.md ("100 / CRITICAL,
+ * seven factors") cannot drift away from the code.
+ */
+test('the reference phishing message is CRITICAL with seven factors', async () => {
+  const raw = [
+    'From: "UR Bank Security" <security-alert@ur-bank-secure-login.com>',
+    'Reply-To: "UR Bank Verification" <support@ur-bank-helpdesk.xyz>',
+    'Return-Path: <bounce@ur-bank-secure-login.com>',
+    'To: customer@urbank.com',
+    'Subject: URGENT: Verify Your UR BANK Account - Action Required',
+    'Date: Thu, 10 Dec 2026 09:00:00 +0000',
+    'Authentication-Results: mx.urbank.com; spf=fail smtp.mailfrom=ur-bank-secure-login.com; dkim=fail header.d=urbank.com; dmarc=fail header.from=ur-bank-secure-login.com',
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset="UTF-8"',
+    '',
+    'Dear Valued Customer,',
+    '',
+    'We have detected suspicious activity on your account. To avoid suspension, you MUST verify your identity within 24 hours.',
+    '',
+    'Click here to verify your account immediately: http://ur-bank-verify.secure-login-check.top/authenticate?customer=12345',
+    '',
+    'Failure to comply will result in permanent account closure.',
+    '',
+    'Regards,',
+    'UR Bank Security Team'
+  ].join('\r\n');
+
+  const result = await analyzeRaw(raw);
+  const titles = factorTitles(result);
+
+  assert.equal(result.scoring.score, 100, 'expected the maximum score, got ' + result.scoring.score);
+  assert.equal(result.scoring.riskCategory, 'CRITICAL');
+  assert.equal(titles.length, 7, 'expected seven factors, got: ' + JSON.stringify(titles));
+
+  for (const expected of [
+    'Reply-To Address Mismatch',
+    'SPF Authentication Failed',
+    'DKIM Signature Failed',
+    'DMARC Alignment Failed',
+    'Phishing Keyword in Link Hostname',
+    'High-Risk Top-Level Domain',
+    'Urgent & Pressure Language Triggered'
+  ]) {
+    assert.ok(titles.includes(expected), 'the factor "' + expected + '" is missing: ' + JSON.stringify(titles));
+  }
+});

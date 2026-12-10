@@ -992,6 +992,27 @@ The third row is the important one: the add-on source in the repository is corre
 that are still open in the second row are caused by the **deployed** Apps Script project still
 running the previous version of the code, not by the repository.
 
+### The reference message of the live check
+
+The checklist for the owner needs an unambiguous expectation, so the reference message is pinned by
+a test (`the reference phishing message is CRITICAL with seven factors` in
+`tests/analysis.test.js`). Executed against the current code:
+
+```
+score=100 category=CRITICAL factors=7
+  -  15  Header Mismatch :: Reply-To Address Mismatch
+  -  20  Authentication  :: SPF Authentication Failed
+  -  15  Authentication  :: DKIM Signature Failed
+  -  20  Authentication  :: DMARC Alignment Failed
+  -  25  Suspicious Links :: Phishing Keyword in Link Hostname
+  -  15  Suspicious Links :: High-Risk Top-Level Domain
+  -  20  Content Analysis :: Urgent & Pressure Language Triggered
+```
+
+The raw message is in `OWNER_ACTIONS.md`. A message **without** the authentication headers and the
+reply-to mismatch scores 50 (three factors) — the headers are what a real forged message carries,
+and the score is capped at 100.
+
 ### The live interface, checked without the browser extension
 
 The browser extension of the audit machine went offline while Batch E was being verified, so the

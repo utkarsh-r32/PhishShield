@@ -84,12 +84,53 @@ build:
 
 | Screen | What has to happen |
 | --- | --- |
-| Analysis | Analyse the phishing sample → **CRITICAL**, 100/100, all eight factors listed |
+| Analysis | Analyse the reference message below → **CRITICAL**, **100/100**, **seven** factors |
 | History | The investigation appears in the list and can be deleted again |
 | Intel | The lookup answers; it says `NOT_CONFIGURED` until action 2 is done |
 | Admin Center | The real accounts are listed; a new analyst can be created |
 | Gmail Integration | The number of active connection tokens is the real one |
 | Report | The PDF download works |
+
+The reference message — copy it into the analysis screen, or save it as `phishing-sample.eml` and
+upload it:
+
+```
+From: "UR Bank Security" <security-alert@ur-bank-secure-login.com>
+Reply-To: "UR Bank Verification" <support@ur-bank-helpdesk.xyz>
+Return-Path: <bounce@ur-bank-secure-login.com>
+To: customer@urbank.com
+Subject: URGENT: Verify Your UR BANK Account - Action Required
+Date: Thu, 10 Dec 2026 09:00:00 +0000
+Authentication-Results: mx.urbank.com; spf=fail smtp.mailfrom=ur-bank-secure-login.com; dkim=fail header.d=urbank.com; dmarc=fail header.from=ur-bank-secure-login.com
+MIME-Version: 1.0
+Content-Type: text/plain; charset="UTF-8"
+
+Dear Valued Customer,
+
+We have detected suspicious activity on your account. To avoid suspension, you MUST verify your identity within 24 hours.
+
+Click here to verify your account immediately: http://ur-bank-verify.secure-login-check.top/authenticate?customer=12345
+
+Failure to comply will result in permanent account closure.
+
+Regards,
+UR Bank Security Team
+```
+
+It has to produce exactly these seven factors:
+
+| Points | Category | Factor |
+| --- | --- | --- |
+| 15 | Header Mismatch | Reply-To Address Mismatch |
+| 20 | Authentication | SPF Authentication Failed |
+| 15 | Authentication | DKIM Signature Failed |
+| 20 | Authentication | DMARC Alignment Failed |
+| 25 | Suspicious Links | Phishing Keyword in Link Hostname |
+| 15 | Suspicious Links | High-Risk Top-Level Domain |
+| 20 | Content Analysis | Urgent & Pressure Language Triggered |
+
+The expectation is pinned by a test (`the reference phishing message is CRITICAL with seven
+factors` in `tests/analysis.test.js`), so it cannot drift away from the code.
 
 The production database still holds a few investigation rows from the audit probes. They can be
 deleted through the API (`DELETE /api/investigations/:id`) once you are signed in, and I can do that
@@ -108,3 +149,4 @@ for you afterwards.
 | The static landing page | in the repository; the publish path is action 1 |
 | The Gmail add-on source | correct; the deployment is action 3 |
 | The audit report | `AUDIT_REPORT.md`, findings F-01 … F-25 |
+| The reference phishing message | **100 / CRITICAL / seven factors**, pinned by a test |
