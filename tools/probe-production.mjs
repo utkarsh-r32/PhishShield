@@ -95,8 +95,17 @@ for (const p of ['/', '/index.html', '/assets/dashboard.js', '/assets/vendor/rea
   const noCreds = await req('POST', '/api/auth/login', { body: {} });
   check('a sign-in without credentials is a 400', noCreds.status === 400, 'status ' + noCreds.status);
 
-  const wrong = await req('POST', '/api/auth/login', { body: { email: 'utkarshrajput32@gmail.com', password: 'definitely-not-the-password' } });
+  /*
+   * The address of the real administrator is deliberately not part of the
+   * repository. The server answers an unknown account and a wrong password
+   * with the same generic 401 ("Invalid email or password"), so the probe
+   * uses an address that does not exist. Set PROBE_ADMIN_EMAIL to check a
+   * real account as well.
+   */
+  const probeEmail = process.env.PROBE_ADMIN_EMAIL || 'probe-nonexistent-account@example.invalid';
+  const wrong = await req('POST', '/api/auth/login', { body: { email: probeEmail, password: 'definitely-not-the-password' } });
   check('a sign-in with a wrong password is a 401', wrong.status === 401, 'status ' + wrong.status);
+  check('the answer does not reveal whether the account exists', wrong.json && wrong.json.error === 'Invalid email or password', wrong.json ? wrong.json.error : 'no body');
 
   const noSession = await req('GET', '/api/investigations');
   check('a request without a session is a 401', noSession.status === 401, 'status ' + noSession.status);

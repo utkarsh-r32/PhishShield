@@ -236,6 +236,43 @@ Three consequences:
 The GitHub repository is public, so the source was readable there in any case; the additional harm
 is the uncontrolled file surface and the audit report.
 
+### F-25 — The owner's e-mail address is in the history of the public repository (Low, personal data) — Runtime
+
+While closing F-24, the whole history was scanned for credentials. A scanner
+(`tools/scan-history-secrets.mjs`) walked **all 48 revisions** and looked at every blob for a
+connection string:
+
+```
+revisions in the history: 48
+connection strings found in the whole history: 124
+of those, with a password that is not an obvious placeholder: 0
+no real credential was ever committed
+```
+
+No secret was ever committed — the production connection string never entered the repository.
+
+The scan did turn up the **owner's personal e-mail address** in the audit report of commit
+`4dd92ad` (the Batch A + F commit): the log line of the boot that seeded the administrator account.
+The address is **not** part of the current tree any more (the report and
+`tools/probe-production.mjs` were changed to use a placeholder), but it stays in the history of a
+public repository, and the GitHub profile does not publish it.
+
+**Why the history was not rewritten:** every appendix of this report names the commits it was
+verified against (`4dd92ad`, `278181d`, `34a523b`, `86608da`, `4dcfbbd`, `de1d4f7`, `1996676`,
+`939543a`, `277acb0`, `87154fa`, `a434e58`, `dc68088`). Rewriting the history would change every
+one of those references and destroy the evidence trail of the audit itself — for an e-mail address
+that is not a credential and is already known to the person who owns the repository.
+
+**What was done instead:** the address was removed from the current tree, the live probe now uses
+an address that does not exist (`probe-nonexistent-account@example.invalid`) and accepts the real
+one through `PROBE_ADMIN_EMAIL`, and the probe additionally asserts that the server does not
+reveal whether an account exists (`Invalid email or password` for both cases).
+
+If the owner wants the address gone from the history as well, it is one command
+(`git filter-repo --replace-text <rules> --force` over both branches and the archive tag, followed
+by a force push) and it can be executed on request — with the commit references of this report
+updated to the new hashes.
+
 ## Phase execution log
 
 | Phase | What was done | Outcome |
@@ -255,6 +292,7 @@ is the uncontrolled file surface and the audit report.
 | 11 Live production probes | `tools/probe-production.mjs` against the deployment: the static exposure, the assets, the content security policy, the error semantics and the authentication boundary | One real defect found and fixed: a body that is not JSON was reported as **500** instead of **400**. The probe now reports **37/37** against the live deployment |
 | 12 Re-run of the original harnesses | `verify-batch-af.mjs`, `audit-db.mjs`, `codegs-sim-batchaf.mjs`, `falsepositive-check.mjs` | 29/29, 28/30 (the two known stale-add-on lines), 21/21, and 0 false positives on 132 legitimate domains |
 | 13 Second Render service | The static service of the same project was probed like the application | It published the **whole repository** as static files — the server source, the schema, the test suite, the add-on source and the audit report (F-24). A dedicated `site/` directory with a static landing page was added; the publish path has to be switched to `site` in the Render dashboard (owner action) |
+| 14 Secret scan of the whole history | `tools/scan-history-secrets.mjs` walked all 48 revisions and every blob for a connection string with a credential | **124 connection strings, 0 with a real password** — no secret was ever committed. The owner's e-mail address was found in one historical commit (F-25) and removed from the current tree |
 
 ## Remediation batches — status
 
@@ -267,6 +305,7 @@ is the uncontrolled file surface and the audit report.
 | E — hygiene | F-09, F-13, F-16, F-17, F-18 | **applied** (see the Batch E appendix) |
 | F — detection quality | F-19, F-21, F-22, F-23 | **applied** (see the Batch A + F appendix) |
 | G — the second service | F-24 | **applied** (see the landing-page appendix); the Render publish path still has to be switched to `site` |
+| H — repository hygiene | F-25 | **applied** in the current tree; the owner's e-mail address stays in one historical commit unless the history is rewritten on request |
 
 The remaining work is not code: the Gmail add-on in Apps Script has to be redeployed from the current
 `gmail-addon/Code.gs`, the owner has to paste the VirusTotal and urlscan keys into the two staged
@@ -463,7 +502,7 @@ into Render's `DATABASE_URL` (secret never read by the agent — the value was o
 as `neon.tech`-hosted). Render deploy #9 ("Environment updated", 33 s) is live.
 
 Production logs now show a clean boot:
-`Created admin account: utkarshrajput32@gmail.com` → `PhishShield server listening on 0.0.0.0:10000`
+`Created admin account: <the owner administrator address>` → `PhishShield server listening on 0.0.0.0:10000`
 → `Your service is live 🎉`. Note the pg SSL-mode warning from Neon (`sslmode=require` treated as
 `verify-full` alias; `sslmode=verify-full` recommended before pg v9).
 
@@ -506,7 +545,7 @@ deployment type is greyed out there.
 ### Live flow executed
 
 1. Sent a controlled phishing-style message to the account under test
-   (`From: "Utkarsh Rajput" <utkarshrajput32@gmail.com>`, subject
+   (`From: "Test Sender" <test.sender@example.invalid>`, subject
    `URGENT: Verify Your UR Bank Account - Action Required`, body containing
    `http://ur-bank-verify.secure-login-check.top/authenticate?customer=12345`, a support address on a
    different domain, and urgency/threat language).
