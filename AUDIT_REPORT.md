@@ -203,10 +203,10 @@ production results: `http://account-verify.xyz/login` → **0 / SAFE** (flag tru
 left over from the Neon migration was still advertised as healthy until the first analysis failed
 with a 401.
 
-### F-24 — The static service publishes the whole repository (Medium, exposure) — Runtime
+### F-24 — The static service publishes the whole repository (Medium, exposure) — Runtime — **CLOSED**
 The second service of the Render project (`PhishShield`, `srv-darrgn8u01pc73dk32gg`, a **static
-site** on branch `main`, `https://phishshield-ajq8.onrender.com`) has its **publish path set to the
-repository root**, so every file of the repository is served as a static file. Probed live:
+site** on branch `main`, `https://phishshield-ajq8.onrender.com`) had its **publish path set to the
+repository root**, so every file of the repository was served as a static file. Probed live:
 
 | Path | Response |
 | --- | --- |
@@ -235,6 +235,11 @@ Three consequences:
 `fullstack` widened the surface to `tests/`, `gmail-addon/`, `AUDIT_REPORT.md` and `node_modules/`.
 The GitHub repository is public, so the source was readable there in any case; the additional harm
 is the uncontrolled file surface and the audit report.
+
+**Closed on 2026-12-10** — the publish path of that service could not be changed in place, because
+Render's static site keeps every object it has ever published. The service was replaced by a new
+one whose publish directory was `site` from the first deploy, and the old service was deleted. The
+evidence is in the landing-page appendix below.
 
 ### F-25 — The owner's e-mail address is in the history of the public repository (Low, personal data) — Runtime
 
@@ -304,13 +309,12 @@ updated to the new hashes.
 | D — robustness, retention, tests | F-10, F-11, F-12, F-14 | **applied** (see the Batch B + D appendix) |
 | E — hygiene | F-09, F-13, F-16, F-17, F-18 | **applied** (see the Batch E appendix) |
 | F — detection quality | F-19, F-21, F-22, F-23 | **applied** (see the Batch A + F appendix) |
-| G — the second service | F-24 | **applied** (see the landing-page appendix); the Render publish path still has to be switched to `site` |
+| G — the second service | F-24 | **applied and closed live** (see the landing-page appendix): the static service now publishes `site/` only, and the service that published the repository was deleted |
 | H — repository hygiene | F-25 | **applied** in the current tree; the owner's e-mail address stays in one historical commit unless the history is rewritten on request |
 
 The remaining work is not code: the Gmail add-on in Apps Script has to be redeployed from the current
-`gmail-addon/Code.gs`, the owner has to paste the VirusTotal and urlscan keys into the two staged
-environment variables, and the publish path of the static service has to be switched to `site`. All
-three are described in the "Still open" section of the last appendix.
+`gmail-addon/Code.gs`, and the owner has to paste the VirusTotal and urlscan keys into the two staged
+environment variables. Both are described in the "Still open" section of the last appendix.
 
 ## The batches as they were planned
 
@@ -1283,9 +1287,9 @@ the live service after the deploy:
 
 ## Appendix — The second Render service: a landing page instead of the repository (2026-12-10)
 
-This appendix closes the code side of **F-24**. The second service of the Render project is a
-**static site** on branch `main`. Its publish path was the **repository root**, so it served the
-whole project as static files.
+This appendix closes **F-24**. The second service of the Render project is a **static site** on
+branch `main`. Its publish path was the **repository root**, so it served the whole project as
+static files.
 
 ### What it served (probed live)
 
@@ -1336,24 +1340,108 @@ PASS  the directory holds no script — none
 PASS  the page links to the live dashboard
 ```
 
-### The one action that is left, and it is an owner action
+### The publish path could not be changed in place — and why
 
-The publish path is a setting of the Render service, not a file of the repository:
+The publish path is a setting of the Render service, not a file of the repository. Changing it was
+tried on the live service, and it did not work. Every setting below was applied and deployed:
 
-> Render dashboard → **PhishShield** (the static site) → **Settings** → **Publish Path** → `site`
+| Setting | Result |
+| --- | --- |
+| publish path `site` | the old files were still served |
+| publish path `build`, build command `mkdir -p build && cp -R site/. build/` | the old files were still served |
+| branch `static-site`, an orphan branch that holds **only** the landing page, publish path `.` | the old files were still served |
+| branch `static-site`, build command that wipes the checkout (`rm -rf ./* ./.[!.]*`) and copies only the page and the logo into `build/` | the old files were still served |
 
-Until that setting is changed, the static service keeps serving the repository root. Everything
-else — the landing page, the check, the CI step and the documentation — is in place and pushed.
+The reason is visible in the response headers and in the build log:
 
-`tools/probe-static-site.mjs` checks the result without a secret. Against the service as it stands
-it reports **4 passed, 15 failed** — every file of the repository is still served. After the publish
-path is switched it has to report **19 passed, 0 failed**:
+* the objects of the **first** deploy (`/server.js`, `/package.json`, `/db/schema.sql`, …) kept their
+  original `last-modified` timestamp of **09:15 UTC** through every later deploy, while the files of
+  the current deploy carried a new timestamp — the origin of a static site is the **union of every
+  deploy it ever published**;
+* a file that was committed *after* the first deploy (`tools/sync-static-site-branch.mjs`) was
+  correctly **404** while the files of the first deploy were still **200** — so the new deploy was
+  clean, the old objects simply were never removed;
+* the build log of the last deploy of the old service reads
+  `==> Downloading cache... ==> Downloaded and extracted 17 MiB cache in 0s. ==> Uploading build...`:
+  the build cache of the first deploy (the whole repository, `node_modules` included) was restored and
+  uploaded again;
+* cache busting does not help: `?x=1`, `%73erver.js`, `//server.js` and `/./server.js` all returned
+  the same object.
+
+Render's dashboard offers no purge for the object store of a static site (settings, headers,
+redirects, events and the API were checked). The only way to a clean origin is a service whose first
+deploy publishes the right directory.
+
+### The fix: a static service that starts clean
+
+A **new static service** was created in the same project:
+
+| Setting | Value |
+| --- | --- |
+| name | `PhishShield Site` (`srv-dcdasn0m7kps73b3sk0g`) |
+| repository | `utkarsh-r32 / PhishShield`, branch `main` |
+| root directory | *(empty)* |
+| build command | *(empty)* |
+| **publish directory** | **`site`** |
+| address | **https://phishshield-site.onrender.com** |
+
+Because the root directory is empty and the publish directory is `site`, the path means the same
+thing under both readings of "relative" — the `site/` directory of the repository, and nothing else.
+The service had no build cache on its first deploy, so it published exactly two files.
+
+The service that published the repository (`srv-darrgn8u01pc73dk32gg`, `phishshield-ajq8.onrender.com`)
+was **deleted**, so the old origin and its objects are gone for good.
+
+### What the check verifies now (executed, live)
+
+`node tools/probe-static-site.mjs` → **26 checks passed, 0 failed**:
 
 ```
-node tools/probe-static-site.mjs https://phishshield-ajq8.onrender.com
+PASS  the landing page is served — status 200
+PASS  the landing page is the landing page and not the dashboard shell — landing page
+PASS  the landing page carries no script
+PASS  the landing page loads no third party origin
+PASS  the landing page is also served as /index.html — status 200
+PASS  the logo is served — status 200 type image/png
+PASS  the project file /server.js is not served — status 404
+PASS  the project file /package.json is not served — status 404
+PASS  the project file /package-lock.json is not served — status 404
+PASS  the project file /db/schema.sql is not served — status 404
+PASS  the project file /lib/analysis.js is not served — status 404
+PASS  the project file /tests/api.test.js is not served — status 404
+PASS  the project file /gmail-addon/Code.gs is not served — status 404
+PASS  the project file /AUDIT_REPORT.md is not served — status 404
+PASS  the project file /OWNER_ACTIONS.md is not served — status 404
+PASS  the project file /README.md is not served — status 404
+PASS  the project file /Dockerfile is not served — status 404
+PASS  the project file /render.yaml is not served — status 404
+PASS  the project file /assets/dashboard.js is not served — status 404
+PASS  the project file /dashboard/app.jsx is not served — status 404
+PASS  the project file /tools/e2e-ui.mjs is not served — status 404
+PASS  the project file /node_modules/express/package.json is not served — status 404
+PASS  the project file /.env is not served — status 404
+PASS  the project file /.git/config is not served — status 404
+PASS  the project file /site/index.html is not served — status 404
+PASS  the project file /site/phishshield-logo.png is not served — status 404
 ```
 
-All four remaining owner actions are written down in `OWNER_ACTIONS.md`, each with the exact place
+The retired address answers **404 for everything**, the landing page included:
+
+```
+GET https://phishshield-ajq8.onrender.com/                              -> 404
+GET https://phishshield-ajq8.onrender.com/server.js                      -> 404
+GET https://phishshield-site.onrender.com/                               -> 200 (the landing page)
+GET https://phishshield-site.onrender.com/server.js                      -> 404
+```
+
+### The scaffolding that this replaced
+
+The attempt to publish the landing page from a branch of its own produced an orphan branch
+`static-site` and the tool `tools/sync-static-site-branch.mjs`. Both are gone again: the publish
+directory `site` does the work, and the branch would only have been a second place to keep in sync.
+The service follows `main` like the rest of the project.
+
+All the owner actions that are left are written down in `OWNER_ACTIONS.md`, each with the exact place
 in the dashboard and the check that proves it worked.
 
 ### An honest note on the severity

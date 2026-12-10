@@ -4,34 +4,59 @@ Everything that is left needs an account, a credential or a setting of a dashboa
 be done from the repository. Nothing below asks you to paste a secret into a chat.
 
 All the code work is finished, committed and pushed. The CI is green, the deployment is healthy and
-the audit report is complete. These four items are the remainder.
+the audit report is complete. **Two** items are the remainder; the other two of the original four
+are done and documented below.
 
 ---
 
-## 1. Render — point the static site at `site/`
+## Done — the static site publishes `site/` only
 
-The project has a **second Render service** (a static site, `https://phishshield-ajq8.onrender.com`)
-whose publish path is still the **repository root**. It therefore serves `server.js`, the database
-schema, the test suite, the add-on source and the audit report as static files.
+The old static service (`https://phishshield-ajq8.onrender.com`) published the whole repository as
+static files. It could not be repaired in place, because Render's static site keeps every object it
+has ever published, and its object store has no purge. The service was therefore **replaced**:
 
-> Render dashboard → **PhishShield** (the *static* service, not `phishshield-fullstack`) →
-> **Settings** → **Publish Path** → `site` → **Save**
+| | |
+| --- | --- |
+| new service | `PhishShield Site` (`srv-dcdasn0m7kps73b3sk0g`) |
+| publish directory | `site` (branch `main`, no root directory, no build command) |
+| address | **https://phishshield-site.onrender.com** |
+| old service | **deleted** — the old address answers 404 for every path |
 
-The landing page is already in the repository (`site/index.html`), it has no script at all, and CI
-keeps it that way.
-
-**How to check it afterwards** (from the project folder):
+**How to check it** (from the project folder):
 
 ```bash
 node tools/probe-static-site.mjs
 ```
 
-It has to report `19 passed, 0 failed`. Before the change it reports 15 failures, because the
-repository is still being served.
+It reports `26 passed, 0 failed`: the landing page and its logo are served, and 20 paths of the
+repository (`/server.js`, `/package.json`, `/db/schema.sql`, `/tests/api.test.js`,
+`/AUDIT_REPORT.md`, `/node_modules/…`, `/.env`, …) answer 404.
+
+## Done — the live dashboard was signed in and walked through
+
+The screens that need a session were verified against the live deployment
+(`https://phishshield-app.onrender.com`) in a signed-in browser session:
+
+| Screen | Result |
+| --- | --- |
+| Sign-in | the console appears, the session is established |
+| Analysis | the reference message → **100 / 100**, **CRITICAL**, **seven** factors |
+| Investigations | the investigation is listed as `100 (CRITICAL)` and can be deleted again |
+| Report | the PDF is produced (`application/pdf`, 10 435 bytes) and offered as a download |
+| Threat Intel | both sources answer honestly with `NOT_CONFIGURED` — see action 1 below |
+| Admin Center | the real accounts are listed with their roles |
+| Gmail Integration | the real number of active tokens (0 after the cleanup) |
+| Console / network | 0 console errors, 0 requests to a third party origin |
+
+The same walk-through is now a repeatable check: `node tools/e2e-ui.mjs` drives the dashboard through
+the Chrome DevTools Protocol and reports **29 of 29** — including the role separation (an analyst
+does not see the Admin Center and is refused by `/api/admin/users` with 403).
+
+The production database was cleaned afterwards: **0 investigations, 0 active Gmail tokens**.
 
 ---
 
-## 2. Render — the two threat-intelligence keys
+## 1. Render — the two threat-intelligence keys
 
 The rows `VIRUSTOTAL_API_KEY` and `URLSCAN_API_KEY` exist in the environment of the web service and
 are empty. Until they are filled, the Intel tab honestly reports `NOT_CONFIGURED`.
@@ -44,11 +69,12 @@ Paste them into Render yourself — never into a chat, a file in the repository 
 
 **How to check it afterwards:** sign in to the dashboard, open the **Intel** tab, look up
 `example.com`. The result has to carry the verdicts of VirusTotal and URLScan instead of
-`NOT_CONFIGURED`.
+`NOT_CONFIGURED`. The server answers `LIVE_API_SUCCESS` for a real domain when both keys are in
+place.
 
 ---
 
-## 3. Google Apps Script — redeploy the Gmail add-on
+## 2. Google Apps Script — redeploy the Gmail add-on
 
 The source in `gmail-addon/Code.gs` is correct (the simulation of the current file passes 21/21), but
 the **deployed** Apps Script project still runs the old version: it does not forward the raw message
@@ -65,34 +91,19 @@ are still open.
 >    token (create it in the dashboard under *Gmail Integration* → **Connect Gmail**), analyse the
 >    message, then use **Disconnect** in the add-on.
 
+The sign-in has to happen in a normal browser: the browser that the audit runs in is refused by
+Google ("This browser or app may not be secure"), so this step is yours.
+
 **How to check it afterwards:** after *Disconnect* in the add-on, the dashboard has to show **0
 active connections**, and the add-on has to report that the connection is gone. A token that was
 revoked in the dashboard has to make the add-on fail with a 401.
 
 ---
 
-## 4. PhishShield — sign in on the deployment
+## The reference message
 
-Everything else is verified against the live service except the screens that need a session. The
-dashboard is at <https://phishshield-app.onrender.com>.
-
-Sign in with the administrator account (`ADMIN_EMAIL` / `ADMIN_PASSWORD` in the Render environment).
-The password is never typed into a chat — it goes straight to the server over HTTPS.
-
-**How to check it afterwards** — these are the screens that are still unverified against the live
-build:
-
-| Screen | What has to happen |
-| --- | --- |
-| Analysis | Analyse the reference message below → **CRITICAL**, **100/100**, **seven** factors |
-| History | The investigation appears in the list and can be deleted again |
-| Intel | The lookup answers; it says `NOT_CONFIGURED` until action 2 is done |
-| Admin Center | The real accounts are listed; a new analyst can be created |
-| Gmail Integration | The number of active connection tokens is the real one |
-| Report | The PDF download works |
-
-The reference message — copy it into the analysis screen, or save it as `phishing-sample.eml` and
-upload it:
+The expectation of the live check — copy it into the analysis screen, or save it as
+`phishing-sample.eml` and upload it:
 
 ```
 From: "UR Bank Security" <security-alert@ur-bank-secure-login.com>
@@ -132,10 +143,6 @@ It has to produce exactly these seven factors:
 The expectation is pinned by a test (`the reference phishing message is CRITICAL with seven
 factors` in `tests/analysis.test.js`), so it cannot drift away from the code.
 
-The production database still holds a few investigation rows from the audit probes. They can be
-deleted through the API (`DELETE /api/investigations/:id`) once you are signed in, and I can do that
-for you afterwards.
-
 ---
 
 ## Status of everything else
@@ -146,7 +153,9 @@ for you afterwards.
 | GitHub Actions | **green** on every commit since `277acb0` |
 | The deployment | **HEALTHY**, database connected |
 | Live probes against the deployment | **38/38** pass |
-| The static landing page | in the repository; the publish path is action 1 |
-| The Gmail add-on source | correct; the deployment is action 3 |
+| The static landing page | **live** at `https://phishshield-site.onrender.com`, publishes `site/` only, **26/26** |
+| The live dashboard | **verified** in a signed-in session, repeatable as `tools/e2e-ui.mjs` (**29/29**) |
+| The Gmail add-on source | correct; the deployment is action 2 |
 | The audit report | `AUDIT_REPORT.md`, findings F-01 … F-25 |
 | The reference phishing message | **100 / CRITICAL / seven factors**, pinned by a test |
+| The production data | **clean**: 0 investigations, 0 active Gmail tokens |

@@ -238,7 +238,7 @@ Two probes check a running deployment and need no secret:
 
 ```bash
 node tools/probe-production.mjs https://phishshield-app.onrender.com   # the application
-node tools/probe-static-site.mjs https://phishshield-ajq8.onrender.com  # the static landing page
+node tools/probe-static-site.mjs https://phishshield-site.onrender.com  # the static landing page
 ```
 
 ## Audit
@@ -247,6 +247,7 @@ node tools/probe-static-site.mjs https://phishshield-ajq8.onrender.com  # the st
 register (F-01 … F-25) and the appendices that document every remediation batch with the evidence
 that was gathered.
 
-[`OWNER_ACTIONS.md`](./OWNER_ACTIONS.md) lists the four steps that are left and that need the owner
-of the deployment: the publish path of the static service, the two threat-intelligence keys, the
-redeploy of the Gmail add-on in Apps Script, and the sign-in on the live dashboard.
+[`OWNER_ACTIONS.md`](./OWNER_ACTIONS.md) lists the steps that are left and that need the owner
+of the deployment: the two threat-intelligence keys, the redeploy of the Gmail add-on in Apps
+Script, and the sign-in on the live dashboard. The publish path of the static service has been
+fixed: the static site is `https://phishshield-site.onrender.com` and publishes `site/` only.
