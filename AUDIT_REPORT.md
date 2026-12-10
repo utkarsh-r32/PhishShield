@@ -289,7 +289,7 @@ updated to the new hashes.
 | 8 Report | This file | — |
 | 9 Remediation | Batches A+F, B+D, C and E applied, each with its own appendix below | F-01 … F-23 addressed; the live add-on redeploy and the two threat-intelligence keys remain with the owner |
 | 10 CI correction | The GitHub Actions history was checked while verifying Batch E | The CI had been **red since `4dcfbbd`** because the integration suite cleaned up tables that did not exist yet on a fresh database. The suite now applies the schema itself; 24/24 pass on a fresh database (see the correction appendix) |
-| 11 Live production probes | `tools/probe-production.mjs` against the deployment: the static exposure, the assets, the content security policy, the error semantics and the authentication boundary | One real defect found and fixed: a body that is not JSON was reported as **500** instead of **400**. The probe now reports **37/37** against the live deployment |
+| 11 Live production probes | `tools/probe-production.mjs` against the deployment: the static exposure, the assets, the content security policy, the error semantics and the authentication boundary | One real defect found and fixed: a body that is not JSON was reported as **500** instead of **400**. The probe now reports **38/38** against the live deployment |
 | 12 Re-run of the original harnesses | `verify-batch-af.mjs`, `audit-db.mjs`, `codegs-sim-batchaf.mjs`, `falsepositive-check.mjs` | 29/29, 28/30 (the two known stale-add-on lines), 21/21, and 0 false positives on 132 legitimate domains |
 | 13 Second Render service | The static service of the same project was probed like the application | It published the **whole repository** as static files — the server source, the schema, the test suite, the add-on source and the audit report (F-24). A dedicated `site/` directory with a static landing page was added; the publish path has to be switched to `site` in the Render dashboard (owner action) |
 | 14 Secret scan of the whole history | `tools/scan-history-secrets.mjs` walked all 48 revisions and every blob for a connection string with a credential | **124 connection strings, 0 with a real password** — no secret was ever committed. The owner's e-mail address was found in one historical commit (F-25) and removed from the current tree |
@@ -959,7 +959,9 @@ probe itself did not set the `Content-Type` on its raw requests, which is how th
 found). After the fix the same probe reports **37/37**.
 
 The probe was run again against the deployment after the fix was pushed, and it reports
-**37 passed, 0 failed** against `https://phishshield-app.onrender.com`.
+**37 passed, 0 failed** against `https://phishshield-app.onrender.com`. It has since grown by one
+check (the answer of a sign-in must not reveal whether an account exists) and reports
+**38 passed, 0 failed**.
 
 | Area | Probes | Result |
 | --- | --- | --- |
@@ -990,13 +992,36 @@ The third row is the important one: the add-on source in the repository is corre
 that are still open in the second row are caused by the **deployed** Apps Script project still
 running the previous version of the code, not by the repository.
 
+### The live interface, checked without the browser extension
+
+The browser extension of the audit machine went offline while Batch E was being verified, so the
+live interface was checked with a headless browser instead. That is not a weaker check: the page
+is loaded from the deployment, the JavaScript runs, the session probe runs, and the rendered DOM is
+read back.
+
+```
+msedge --headless=new --virtual-time-budget=12000 --dump-dom https://phishshield-app.onrender.com/
+```
+
+| Check | Result |
+| --- | --- |
+| The rendered DOM is 13 530 bytes — the React app mounted | pass |
+| "Sign in to the forensic analysis console" is present | pass |
+| "Accounts are created by an administrator" is present | pass |
+| No CDN, no `unpkg`, no `cdnjs` in the page | pass |
+| No `text/babel` — the page no longer transpiles in the browser | pass |
+
+The screenshot of the deployment shows the sign-in card with the logo, the two fields and the
+button — the console is not rendered at all, because `GET /api/auth/me` answered 401 and no
+session exists. That is the behaviour Batch C introduced, observed on the live build.
+
 ### Repository changes made by this pass
 
 | File | Change |
 | --- | --- |
 | `server.js` | The middleware that gives every request a body object |
 | `tests/api.test.js` | The regression test for a body that is not JSON |
-| `tools/probe-production.mjs` | The live probe, 37 checks, no secret needed |
+| `tools/probe-production.mjs` | The live probe, 38 checks, no secret needed |
 
 ---
 
