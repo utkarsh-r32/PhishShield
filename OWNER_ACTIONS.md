@@ -81,18 +81,32 @@ the **deployed** Apps Script project still runs the old version: it does not for
 and its disconnect does not revoke the token. That is why two lines of the original audit harness
 are still open.
 
+Precisely, the deployed copy is the one that was captured from the editor on 2026-12-08, before the
+commit `4dd92ad`. It calls `POST /api/integrations/gmail/revoke` with the Bearer token; that route
+is authenticated with the browser session, so an add-on gets **401** and the token survives. The
+repository version calls `POST /api/integrations/gmail/disconnect`, which revokes exactly that one
+connection — the live server answers **200** to that call, and the token is dead afterwards
+(proved against production).
+
+**The sign-in has to happen in a normal browser.** The browser that the audit runs in is refused by
+Google ("This browser or app may not be secure"), so this step cannot be done from there.
+
 > 1. Open <https://script.google.com/d/1IHJmuPGlUZWOyyTowuMBYo8JmvrcxEi8NQJSP5EcTbgwVCiRDrx2ixJp/edit>
 >    and sign in with the Gmail account (`ur0185@srmist.edu.in`).
-> 2. Replace the content of `Code.gs` with the content of `gmail-addon/Code.gs` from this
->    repository, and save.
-> 3. **Deploy → Manage deployments → edit (`AKfycbyXLHxOGLpvjg7-Zt5AyOVJhhXcU4DOMD8yB1861Y0`) →
+> 2. Open <https://raw.githubusercontent.com/utkarsh-r32/PhishShield/main/gmail-addon/Code.gs> in
+>    another tab, select everything (Ctrl+A) and copy it (Ctrl+C). That file is byte-for-byte the
+>    audited source (28 829 bytes, LF line endings).
+> 3. In the editor, select the whole old content (click in the editor, Ctrl+A) and paste it
+>    (Ctrl+V). **Save** (Ctrl+S). Do **not** touch `appsscript.json` — it is already correct.
+> 4. **Deploy → Manage deployments → edit (`AKfycbyXLHxOGLpvjg7-Zt5AyOVJhhXcU4DOMD8yB1861Y0`) →
 >    Version: New version → Deploy.**
-> 4. Open Gmail, open any message, run PhishShield from the add-on, paste a **fresh** connection
->    token (create it in the dashboard under *Gmail Integration* → **Connect Gmail**), analyse the
->    message, then use **Disconnect** in the add-on.
+> 5. Open Gmail, open any message, run PhishShield from the add-on, paste a **fresh** connection
+>    token, analyse the message, then use **Disconnect** in the add-on.
 
-The sign-in has to happen in a normal browser: the browser that the audit runs in is refused by
-Google ("This browser or app may not be secure"), so this step is yours.
+**Where the token comes from:** the dashboard is open and signed in in the app browser. Click
+**Connect Gmail** on the *Gmail Integration* card, then **Copy** — the token is shown exactly once.
+Paste it into the add-on's *PhishShield Connection Token* field. It goes browser → clipboard →
+add-on only; it never enters a chat, a file or a commit.
 
 **How to check it afterwards:** after *Disconnect* in the add-on, the dashboard has to show **0
 active connections**, and the add-on has to report that the connection is gone. A token that was
