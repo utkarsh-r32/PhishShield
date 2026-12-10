@@ -219,6 +219,8 @@ with a 401.
 | 8 Report | This file | — |
 | 9 Remediation | Batches A+F, B+D, C and E applied, each with its own appendix below | F-01 … F-23 addressed; the live add-on redeploy and the two threat-intelligence keys remain with the owner |
 | 10 CI correction | The GitHub Actions history was checked while verifying Batch E | The CI had been **red since `4dcfbbd`** because the integration suite cleaned up tables that did not exist yet on a fresh database. The suite now applies the schema itself; 24/24 pass on a fresh database (see the correction appendix) |
+| 11 Live production probes | `tools/probe-production.mjs` against the deployment: the static exposure, the assets, the content security policy, the error semantics and the authentication boundary | One real defect found and fixed: a body that is not JSON was reported as **500** instead of **400**. The probe now reports **37/37** against the live deployment |
+| 12 Re-run of the original harnesses | `verify-batch-af.mjs`, `audit-db.mjs`, `codegs-sim-batchaf.mjs`, `falsepositive-check.mjs` | 29/29, 28/30 (the two known stale-add-on lines), 21/21, and 0 false positives on 132 legitimate domains |
 
 ## Remediation batches — status
 
@@ -879,6 +881,9 @@ A regression test (`a body that is not JSON is a client error, not a 500 (F-10)`
 probe itself did not set the `Content-Type` on its raw requests, which is how the defect was
 found). After the fix the same probe reports **37/37**.
 
+The probe was run again against the deployment after the fix was pushed, and it reports
+**37 passed, 0 failed** against `https://phishshield-app.onrender.com`.
+
 | Area | Probes | Result |
 | --- | --- | --- |
 | Health | `/health` reports `HEALTHY` and `database: connected` | pass |
@@ -891,6 +896,22 @@ found). After the fix the same probe reports **37/37**.
 | Authentication | no credentials → 400, wrong password → 401, no session → 401, forged token → 401 | pass |
 | Gmail bearer routes | a bogus token is refused on `/status` and on `/disconnect` | pass |
 | The Intel route | needs a session | pass |
+
+### The original audit harnesses, re-run after Batch E
+
+The harnesses that were written during the audit were run again against the current code, so that
+the remediation cannot have broken what the audit had proved.
+
+| Harness | Result |
+| --- | --- |
+| `verify-batch-af.mjs` — the 29-check API battery of Batch A + F | **29/29 pass** |
+| `audit-db.mjs` — the **original** audit harness, from a clean account state | **28/30** — the two remaining lines are the `VULN-CONFIRMED` entries for the **old** add-on disconnect path, which only changes when the Apps Script add-on is redeployed |
+| `codegs-sim-batchaf.mjs` — the simulation of the **current** `gmail-addon/Code.gs` | **21/21 pass** |
+| `falsepositive-check.mjs` — 132 legitimate domains | **0 false positives**, and the 8 known phishing URLs are all caught (0 missed) |
+
+The third row is the important one: the add-on source in the repository is correct. The two lines
+that are still open in the second row are caused by the **deployed** Apps Script project still
+running the previous version of the code, not by the repository.
 
 ### Repository changes made by this pass
 
