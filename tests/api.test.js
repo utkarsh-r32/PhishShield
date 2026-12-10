@@ -644,6 +644,30 @@ test('an oversized body is rejected with 413 (F-10)', async () => {
   assert.equal(res.status, 413);
 });
 
+test('a body that is not JSON is a client error, not a 500 (F-10)', async () => {
+  // A request whose content type is not JSON has no body object, so the
+  // routes used to throw and the failure was reported as a server error.
+  const notJson = await call('POST', '/api/auth/login', {
+    rawBody: 'email=someone%40example.com&password=whatever',
+    headers: { 'Content-Type': 'text/plain' }
+  });
+  assert.equal(notJson.status, 400, 'a body that is not JSON must be a 400');
+  assert.ok(notJson.json && notJson.json.error);
+
+  const empty = await call('POST', '/api/auth/login', {
+    rawBody: '',
+    headers: { 'Content-Type': 'application/json' }
+  });
+  assert.equal(empty.status, 400, 'an empty body must be a 400');
+  assert.ok(empty.json && empty.json.error);
+
+  const form = await call('POST', '/api/v1/analyze-text', {
+    rawBody: 'raw=hello',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+  });
+  assert.notEqual(form.status, 500, 'a body that is not JSON must never be a 500');
+});
+
 test('an unknown API route answers with JSON, not the app shell (F-10)', async () => {
   const res = await call('GET', '/api/does-not-exist');
   assert.equal(res.status, 404);

@@ -98,6 +98,18 @@ app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 
 /*
+ * A request whose content type is not JSON has no body object at all: the
+ * parser leaves req.body undefined. The routes read req.body.email, which
+ * then threw a TypeError and was reported as a server error (500), although
+ * it is a client error. Every request therefore gets a body object, and a
+ * request without a JSON body is answered with 400 (F-10).
+ */
+app.use((req, res, next) => {
+  if (!req.body || typeof req.body !== 'object') req.body = {};
+  next();
+});
+
+/*
  * The limits can be raised for a deployment that sits behind another rate
  * limiter, and raised for the test suite.
  */

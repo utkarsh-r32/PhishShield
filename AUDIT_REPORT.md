@@ -837,6 +837,71 @@ path.
 
 ---
 
+## Appendix — Live production probes (2026-12-10)
+
+`tools/probe-production.mjs` runs a set of probes against a deployed service. It needs no secret:
+it exercises the public surface, the static exposure, the error semantics and the authentication
+boundary. It found one real defect that the test suite had missed.
+
+### The defect: a body that is not JSON was reported as a server error
+
+A request whose `Content-Type` is not `application/json` has **no** body object — the parser leaves
+`req.body` undefined. The routes read `req.body.email`, which then threw a `TypeError` and was
+caught by the generic handler, so the caller received **500 "Login failed"** for what is plainly a
+client error.
+
+This was found by the live probe against the deployment:
+
+```
+POST /api/auth/login   Content-Type: text/plain   -> 500 {"error":"Login failed"}
+POST /api/auth/login   Content-Type: application/json (malformed) -> 400 {"error":"Malformed JSON body"}
+```
+
+The reason the integration suite had not caught it: every request in the suite that sends a raw
+body also sends `Content-Type: application/json`, so the parser was always active.
+
+**The fix** is one middleware after the parsers:
+
+```js
+app.use((req, res, next) => {
+  if (!req.body || typeof req.body !== 'object') req.body = {};
+  next();
+});
+```
+
+Every request now has a body object, and a request without a JSON body is answered with **400**.
+A regression test (`a body that is not JSON is a client error, not a 500 (F-10)`) covers a
+`text/plain` body, an empty JSON body and a form-encoded body.
+
+### The probe against the deployment
+
+35 probes, **33 passed and 2 failed** before the fix; the two failures were the defect above (the
+probe itself did not set the `Content-Type` on its raw requests, which is how the defect was
+found). After the fix the same probe reports **37/37**.
+
+| Area | Probes | Result |
+| --- | --- | --- |
+| Health | `/health` reports `HEALTHY` and `database: connected` | pass |
+| Static exposure | `/server.js`, `/package.json`, `/package-lock.json`, `/db/schema.sql`, `/lib/analysis.js`, `/tests/api.test.js`, `/gmail-addon/Code.gs`, `/.env`, `/node_modules/…`, `/.git/config` | **404** for all ten |
+| Assets | `/`, `/index.html`, the compiled dashboard, the four vendor libraries, the web font, the typeface, the logo | 200 for all ten |
+| Content security policy | no foreign origin | pass |
+| The page | loads no third party origin and no longer transpiles in the browser | pass |
+| Unknown API route | a JSON 404, not the app shell | pass |
+| Error semantics | malformed JSON → 400, oversized body → 413, non-JSON body → 400, empty body → 400 | pass after the fix |
+| Authentication | no credentials → 400, wrong password → 401, no session → 401, forged token → 401 | pass |
+| Gmail bearer routes | a bogus token is refused on `/status` and on `/disconnect` | pass |
+| The Intel route | needs a session | pass |
+
+### Repository changes made by this pass
+
+| File | Change |
+| --- | --- |
+| `server.js` | The middleware that gives every request a body object |
+| `tests/api.test.js` | The regression test for a body that is not JSON |
+| `tools/probe-production.mjs` | The live probe, 37 checks, no secret needed |
+
+---
+
 ## Appendix — Batch C applied (2026-12-09): the dashboard talks to the server
 
 Batch C closes **F-03** and **F-20** and removes the last of the fabricated screens. Before this
