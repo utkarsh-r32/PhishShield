@@ -126,6 +126,21 @@ docker build -t phishshield .
 docker run -p 3000:3000 --env-file .env phishshield
 ```
 
+### The static landing page
+
+The project also has a **static** Render service (a plain landing page, no server, no database). Its
+publish root must be the **`site/`** directory:
+
+> Render dashboard → the static site → **Settings** → **Publish Path** → `site`
+
+Without that setting the service publishes the **whole repository** as static files, which exposes
+the server source, the database schema, the test suite, the add-on source and the audit report to
+every visitor. The landing page itself is checked by `node tools/check-static-site.mjs` (no script,
+no third party origin, no file outside `site/`), and that check runs in CI.
+
+The application is **not** part of the static service. It runs on the Node service, which is the
+only service with an API and a database.
+
 ## Gmail add-on setup
 
 The add-on source is in [`gmail-addon/Code.gs`](./gmail-addon/Code.gs), and its Apps Script manifest is [`gmail-addon/appsscript.json`](./gmail-addon/appsscript.json). The configured API base URL currently points to `https://phishshield-app.onrender.com`; update `PHISHSHIELD_API` in `Code.gs` if you use a different backend URL.

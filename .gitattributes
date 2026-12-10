@@ -11,3 +11,6 @@ package-lock.json -text
 # The dashboard source is compiled with normalised line endings, so the
 # result does not depend on how the file was checked out.
 dashboard/app.jsx text eol=lf
+
+# The static landing page is published as it is written.
+site/*.html text eol=lf

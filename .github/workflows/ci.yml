@@ -53,6 +53,9 @@ jobs:
       - name: Check that the vendored assets are intact
         run: node tools/check-vendor.mjs
 
+      - name: Check that the static landing page stays static
+        run: node tools/check-static-site.mjs
+
       - name: Run the analysis unit tests
         run: node --test tests/analysis.test.js
 

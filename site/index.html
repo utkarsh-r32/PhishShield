@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
+    <!--
+        This directory is the publish root of the static Render service
+        (https://phishshield-ajq8.onrender.com). It is a plain landing page:
+        no script runs on it at all, and it loads nothing from another origin.
+
+        The application itself is not here. It runs on the Node service at
+        https://phishshield-app.onrender.com, which is the only service that
+        has an API and a database. Publishing the repository root instead would
+        expose the server source, the schema, the test suite and the audit
+        report as static files (F-02/F-24).
+    -->
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'">
+    <title>PhishShield — Phishing Email Analysis & Prevention System</title>
+    <style>
+        :root {
+            --bg: #07111f;
+            --panel: #0e1b2d;
+            --line: #1e3350;
+            --text: #e6edf5;
+            --muted: #94a9c2;
+            --accent: #14b8a6;
+            --accent-dark: #0d9488;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: radial-gradient(1200px 600px at 50% -10%, #10243d 0%, var(--bg) 60%);
+            color: var(--text);
+            font-family: "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            line-height: 1.6;
+            min-height: 100vh;
+        }
+        .wrap { max-width: 880px; margin: 0 auto; padding: 56px 24px 72px; }
+        .brand { display: flex; align-items: center; gap: 14px; margin-bottom: 28px; }
+        .brand img { width: 52px; height: 52px; border-radius: 12px; background: var(--panel); padding: 6px; }
+        .brand h1 { font-size: 1.45rem; margin: 0; letter-spacing: .2px; }
+        .brand p { margin: 2px 0 0; color: var(--muted); font-size: .9rem; }
+        h2 { font-size: 2rem; line-height: 1.25; margin: 0 0 16px; }
+        .lead { color: var(--muted); font-size: 1.05rem; max-width: 62ch; }
+        .cta { display: inline-block; margin: 26px 0 8px; padding: 13px 24px; border-radius: 10px;
+               background: var(--accent); color: #04211e; font-weight: 700; text-decoration: none; }
+        .cta:hover { background: var(--accent-dark); color: #04211e; }
+        .note { color: var(--muted); font-size: .88rem; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; margin-top: 34px; }
+        .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+        .card h3 { margin: 0 0 6px; font-size: 1rem; color: var(--accent); }
+        .card p { margin: 0; color: var(--muted); font-size: .92rem; }
+        footer { margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: .85rem; }
+        code { background: #0b1728; border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-size: .86em; }
+    </style>
+</head>
+<body>
+    <main class="wrap">
+        <div class="brand">
+            <img src="phishshield-logo.png" alt="PhishShield logo" width="52" height="52">
+            <div>
+                <h1>PhishShield</h1>
+                <p>Automated Phishing Forensic & Risk Inspection Engine</p>
+            </div>
+        </div>
+
+        <h2>An email that looks ordinary can still be an attack.</h2>
+        <p class="lead">
+            PhishShield reads a raw email, breaks it down into the indicators that decide whether it
+            deserves attention — the sending and reply-to domains, the SPF, DKIM and DMARC results,
+            the links and the wording — and scores it. The score is a lead for an analyst, never a
+            verdict on its own.
+        </p>
+
+        <a class="cta" href="https://phishshield-app.onrender.com/" rel="noreferrer noopener">Open the dashboard</a>
+        <p class="note">
+            The dashboard asks you to sign in. Accounts are created by an administrator.
+        </p>
+
+        <div class="grid">
+            <div class="card">
+                <h3>Header forensics</h3>
+                <p>Authentication results, envelope sender, reply-to and return-path, read without
+                    trusting the visible address.</p>
+            </div>
+            <div class="card">
+                <h3>Content inspection</h3>
+                <p>Every URL is extracted and judged, and the body is scored for the phrasing that
+                    pressure, urgency and credential theft usually use.</p>
+            </div>
+            <div class="card">
+                <h3>Gmail add-on</h3>
+                <p>Analyze the message you are looking at in Gmail, through a connection token that
+                    you can revoke from the dashboard.</p>
+            </div>
+            <div class="card">
+                <h3>Threat intelligence</h3>
+                <p>Optional enrichment of a domain through VirusTotal and URLScan, with the verdict
+                    shown next to the local analysis.</p>
+            </div>
+            <div class="card">
+                <h3>Case history</h3>
+                <p>Every investigation is stored with its score and its factors, can be listed again,
+                    exported as a report, and deleted again.</p>
+            </div>
+            <div class="card">
+                <h3>Analyst accounts</h3>
+                <p>Administrators create accounts, change roles and deactivate access; every session
+                    ends the moment the account is changed.</p>
+            </div>
+        </div>
+
+        <footer>
+            College minor project — Phishing Email Analysis & Prevention. This page is static; the
+            application runs on the service behind the dashboard link, and its source, schema and
+            audit report are deliberately not published here.
+        </footer>
+    </main>
+</body>
+</html>

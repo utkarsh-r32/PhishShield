@@ -203,6 +203,39 @@ production results: `http://account-verify.xyz/login` → **0 / SAFE** (flag tru
 left over from the Neon migration was still advertised as healthy until the first analysis failed
 with a 401.
 
+### F-24 — The static service publishes the whole repository (Medium, exposure) — Runtime
+The second service of the Render project (`PhishShield`, `srv-darrgn8u01pc73dk32gg`, a **static
+site** on branch `main`, `https://phishshield-ajq8.onrender.com`) has its **publish path set to the
+repository root**, so every file of the repository is served as a static file. Probed live:
+
+| Path | Response |
+| --- | --- |
+| `/server.js` | **200** `application/javascript` (35 978 bytes) |
+| `/package.json`, `/package-lock.json` | **200** `application/json` |
+| `/db/schema.sql` | **200** `application/x-sql` |
+| `/tests/api.test.js` | **200** `application/javascript` (27 505 bytes) |
+| `/gmail-addon/Code.gs` | **200** `binary/octet-stream` (28 829 bytes) |
+| `/AUDIT_REPORT.md` | **200** `text/markdown` (80 841 bytes) |
+| `/node_modules/express/package.json` | **200** `application/json` |
+| `/.env` | 404 — the environment file is not committed, and no secret was exposed |
+
+Three consequences:
+
+1. The server source, the database schema, the test suite, the add-on source and the **audit
+   report** are readable by every visitor. The audit report names every weakness of the project, so
+   it is exactly the document that should not be public.
+2. The site serves a **second copy of the dashboard** at `/`. It cannot work: a static service has
+   no API, so every request of that copy ends in a 404. The live application is only the Node
+   service.
+3. The response carries **no content security policy** (only `x-content-type-options: nosniff`),
+   because a static service does not add the application headers.
+
+**This is pre-existing, not a consequence of the reconciliation:** the old `main` already contained
+`server.js`, `db/schema.sql`, `index.html` and `package.json`. The reconciliation of `main` with
+`fullstack` widened the surface to `tests/`, `gmail-addon/`, `AUDIT_REPORT.md` and `node_modules/`.
+The GitHub repository is public, so the source was readable there in any case; the additional harm
+is the uncontrolled file surface and the audit report.
+
 ## Phase execution log
 
 | Phase | What was done | Outcome |
@@ -221,6 +254,7 @@ with a 401.
 | 10 CI correction | The GitHub Actions history was checked while verifying Batch E | The CI had been **red since `4dcfbbd`** because the integration suite cleaned up tables that did not exist yet on a fresh database. The suite now applies the schema itself; 24/24 pass on a fresh database (see the correction appendix) |
 | 11 Live production probes | `tools/probe-production.mjs` against the deployment: the static exposure, the assets, the content security policy, the error semantics and the authentication boundary | One real defect found and fixed: a body that is not JSON was reported as **500** instead of **400**. The probe now reports **37/37** against the live deployment |
 | 12 Re-run of the original harnesses | `verify-batch-af.mjs`, `audit-db.mjs`, `codegs-sim-batchaf.mjs`, `falsepositive-check.mjs` | 29/29, 28/30 (the two known stale-add-on lines), 21/21, and 0 false positives on 132 legitimate domains |
+| 13 Second Render service | The static service of the same project was probed like the application | It published the **whole repository** as static files — the server source, the schema, the test suite, the add-on source and the audit report (F-24). A dedicated `site/` directory with a static landing page was added; the publish path has to be switched to `site` in the Render dashboard (owner action) |
 
 ## Remediation batches — status
 
@@ -232,10 +266,12 @@ with a 401.
 | D — robustness, retention, tests | F-10, F-11, F-12, F-14 | **applied** (see the Batch B + D appendix) |
 | E — hygiene | F-09, F-13, F-16, F-17, F-18 | **applied** (see the Batch E appendix) |
 | F — detection quality | F-19, F-21, F-22, F-23 | **applied** (see the Batch A + F appendix) |
+| G — the second service | F-24 | **applied** (see the landing-page appendix); the Render publish path still has to be switched to `site` |
 
 The remaining work is not code: the Gmail add-on in Apps Script has to be redeployed from the current
-`gmail-addon/Code.gs`, and the owner has to paste the VirusTotal and urlscan keys into the two
-staged environment variables. Both are described in the "Still open" section of the last appendix.
+`gmail-addon/Code.gs`, the owner has to paste the VirusTotal and urlscan keys into the two staged
+environment variables, and the publish path of the static service has to be switched to `site`. All
+three are described in the "Still open" section of the last appendix.
 
 ## The batches as they were planned
 
@@ -650,7 +686,9 @@ PASS  demoted admin old JWT still ADMIN?: expected=403 actual=403 — users=Admi
 ## Appendix — Batch E applied (2026-12-09): hygiene, supply chain and branch drift
 
 Batch E closes **F-09, F-13, F-16, F-17 and F-18**. It is the last batch of code work; after it
-every finding of this register (F-01 … F-23) has been addressed in the repository.
+every finding of this register (F-01 … F-23) has been addressed in the repository. **F-24** was
+found later, while probing the second Render service, and is closed by the landing-page appendix at
+the end of this report.
 
 ### F-09 — the vulnerable dependencies are gone
 
@@ -1155,3 +1193,76 @@ the live service after the deploy:
   `Code.gs` (raw-message forwarding, bearer disconnect, token validation, full findings list) is
   committed in the repository but the live test deployment has to be updated in the Apps Script
   editor, which requires the owner's Google session.
+
+---
+
+## Appendix — The second Render service: a landing page instead of the repository (2026-12-10)
+
+This appendix closes the code side of **F-24**. The second service of the Render project is a
+**static site** on branch `main`. Its publish path was the **repository root**, so it served the
+whole project as static files.
+
+### What it served (probed live)
+
+```
+GET /server.js                       -> 200 application/javascript   (35 978 bytes)
+GET /package.json                    -> 200 application/json
+GET /package-lock.json               -> 200 application/json         (90 800 bytes)
+GET /db/schema.sql                   -> 200 application/x-sql
+GET /tests/api.test.js               -> 200 application/javascript   (27 505 bytes)
+GET /gmail-addon/Code.gs             -> 200 binary/octet-stream      (28 829 bytes)
+GET /AUDIT_REPORT.md                 -> 200 text/markdown            (80 841 bytes)
+GET /node_modules/express/package.json -> 200 application/json
+GET /.env                            -> 404                          (no secret was exposed)
+GET /                                -> 200 the dashboard shell, whose API calls cannot work
+```
+
+### The fix
+
+| Change | Where |
+| --- | --- |
+| A dedicated publish directory with a plain landing page | `site/index.html`, `site/phishshield-logo.png` |
+| A check that keeps the directory static | `tools/check-static-site.mjs` |
+| The check runs in CI | `.github/workflows/ci.yml` → "Check that the static landing page stays static" |
+| The publish path is documented | `README.md` → "The static landing page" |
+
+The landing page has **no script at all** (`default-src 'none'`, no `script-src`), loads **no
+third party origin**, and its only link leaves for the live dashboard. The check enforces all of
+that and also rejects any file in `site/` that is not the page or an image.
+
+### What the check verifies (executed)
+
+`node tools/check-static-site.mjs` → **14 checks passed, 0 failed**:
+
+```
+PASS  the page contains no script tag
+PASS  the page contains no inline event handler
+PASS  the page contains no javascript: URL
+PASS  the page loads no third party origin — none
+PASS  the page loads nothing over http
+PASS  the page declares a content security policy
+PASS  the policy denies every source by default — default-src 'none'; ...
+PASS  the policy does not allow scripts
+PASS  the policy forbids framing
+PASS  the policy forbids form submissions
+PASS  the referenced file phishshield-logo.png exists
+PASS  the directory holds no source file — none
+PASS  the directory holds no script — none
+PASS  the page links to the live dashboard
+```
+
+### The one action that is left, and it is an owner action
+
+The publish path is a setting of the Render service, not a file of the repository:
+
+> Render dashboard → **PhishShield** (the static site) → **Settings** → **Publish Path** → `site`
+
+Until that setting is changed, the static service keeps serving the repository root. Everything
+else — the landing page, the check, the CI step and the documentation — is in place and pushed.
+
+### An honest note on the severity
+
+The GitHub repository is public, so the server source was readable there in any case. What the
+publish path added was an uncontrolled file surface (thousands of `node_modules` files), the audit
+report, and a second copy of the dashboard that cannot work. The landing page removes all three
+and gives the project a proper front door.
