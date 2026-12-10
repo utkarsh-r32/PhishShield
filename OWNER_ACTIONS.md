@@ -74,43 +74,36 @@ place.
 
 ---
 
-## 2. Google Apps Script — redeploy the Gmail add-on
+## 2. Google Apps Script — run the add-on once in Gmail
 
-The source in `gmail-addon/Code.gs` is correct (the simulation of the current file passes 21/21), but
-the **deployed** Apps Script project still runs the old version: it does not forward the raw message
-and its disconnect does not revoke the token. That is why two lines of the original audit harness
-are still open.
+**The code side of this step is already done.** The `Code.gs` in the Apps Script editor is
+byte-for-byte the repository file (both 28 829 bytes, same hash — checked in the browser against
+`raw.githubusercontent.com/…/main/gmail-addon/Code.gs`), and the add-on runs from the **test
+deployment** `AKfycbyXLHxOGLpvjg7-Zt5AyOVJhhXcU4DOMD8yB1861Y0`, which is set to **“Test latest
+code”** — a test deployment always runs the current source, so **no new version has to be cut**.
 
-Precisely, the deployed copy is the one that was captured from the editor on 2026-12-08, before the
-commit `4dd92ad`. It calls `POST /api/integrations/gmail/revoke` with the Bearer token; that route
-is authenticated with the browser session, so an add-on gets **401** and the token survives. The
-repository version calls `POST /api/integrations/gmail/disconnect`, which revokes exactly that one
-connection — the live server answers **200** to that call, and the token is dead afterwards
-(proved against production).
+What is missing is the **live run**: the add-on has not been executed since the audit
+(the execution log ends on 8 Dec 2026, 23:47). The last check of the live flow therefore still
+refers to the old add-on.
 
-**The sign-in has to happen in a normal browser.** The browser that the audit runs in is refused by
-Google ("This browser or app may not be secure"), so this step cannot be done from there.
+> 1. Open Gmail in the browser where the add-on is installed (the Google account of the Apps Script
+>    project), open any message and run **PhishShield** from the add-on.
+> 2. Paste a **fresh** connection token into the add-on's *PhishShield Connection Token* field.
+>    The token comes from the dashboard: **Connect Gmail** on the *Gmail Integration* card, then
+>    **Copy**. It is shown exactly once and goes browser → clipboard → add-on, never into a chat.
+> 3. Run **ANALYZE WITH PHISHSHIELD** on the message.
+> 4. Run **Disconnect** in the add-on.
 
-> 1. Open <https://script.google.com/d/1IHJmuPGlUZWOyyTowuMBYo8JmvrcxEi8NQJSP5EcTbgwVCiRDrx2ixJp/edit>
->    and sign in with the Gmail account (`ur0185@srmist.edu.in`).
-> 2. Open <https://raw.githubusercontent.com/utkarsh-r32/PhishShield/main/gmail-addon/Code.gs> in
->    another tab, select everything (Ctrl+A) and copy it (Ctrl+C). That file is byte-for-byte the
->    audited source (28 829 bytes, LF line endings).
-> 3. In the editor, select the whole old content (click in the editor, Ctrl+A) and paste it
->    (Ctrl+V). **Save** (Ctrl+S). Do **not** touch `appsscript.json` — it is already correct.
-> 4. **Deploy → Manage deployments → edit (`AKfycbyXLHxOGLpvjg7-Zt5AyOVJhhXcU4DOMD8yB1861Y0`) →
->    Version: New version → Deploy.**
-> 5. Open Gmail, open any message, run PhishShield from the add-on, paste a **fresh** connection
->    token, analyse the message, then use **Disconnect** in the add-on.
+**How to check it afterwards:** after *Disconnect*, the dashboard has to show **0 active
+connections** and the token has to be dead. The deployed add-on calls
+`POST /api/integrations/gmail/disconnect` with its Bearer token; that call answers **200** against
+the live server and revokes exactly that one connection (both proved against production). A token
+that was revoked in the dashboard has to make the add-on fail with a 401.
 
-**Where the token comes from:** the dashboard is open and signed in in the app browser. Click
-**Connect Gmail** on the *Gmail Integration* card, then **Copy** — the token is shown exactly once.
-Paste it into the add-on's *PhishShield Connection Token* field. It goes browser → clipboard →
-add-on only; it never enters a chat, a file or a commit.
-
-**How to check it afterwards:** after *Disconnect* in the add-on, the dashboard has to show **0
-active connections**, and the add-on has to report that the connection is gone. A token that was
-revoked in the dashboard has to make the add-on fail with a 401.
+**Note:** the Apps Script project also has a *web app* deployment (`AKfycbwQEZi1CEuv_…`, created on
+10 Dec 2026 at 22:22). It is of no use to the add-on — the project has no `doGet`/`doPost`, so its
+`/exec` address answers **404** — and it can be deleted in *Deploy → Manage deployments → archive*
+if it should not stay.
 
 ---
 

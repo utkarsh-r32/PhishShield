@@ -1528,6 +1528,23 @@ VULN-CONFIRMED  gmail token survives add-on disconnect attempt:    expected=401 
 Those two lines are written against the *old* add-on path. The repository's add-on calls the route
 that the live server answers with 200, as the two probes above show.
 
+### The add-on in Apps Script — the state of the deployment (checked in a signed-in Google session)
+
+The Apps Script project was opened in a browser with a live Google session and inspected directly
+(the source was read out of the editor through its own editor model, not copied by hand):
+
+| What | Value |
+| --- | --- |
+| the `Code.gs` in the editor | **byte-for-byte the repository file** — 28 829 characters, 1 864 lines, hash `fnv1a 5d38552 / fnv1 4e2d3baa`; compared against `raw.githubusercontent.com/…/main/gmail-addon/Code.gs` in the same page: `equal: true` |
+| the add-on's deployment | `AKfycbyXLHxOGLpvjg7-Zt5AyOVJhhXcU4DOMD8yB1861Y0`, **Application(s): Gmail, installed** |
+| how that deployment runs | **“Test latest code”** — a test deployment always runs the current source, so **no new version has to be cut** |
+| the last execution of the add-on | **8 Dec 2026, 23:47** (`buildHomeCard`, `buildGmailCard`, `analyzeCurrentEmail`, `saveConnectionToken`) — the add-on has **not** been run since the audit |
+| a second deployment, created 10 Dec 2026 at 22:22 | `AKfycbwQEZi1CEuv_YWXcwAufL2Hthje-448knT8z2Nry57OhNtsa01B7IelSBXiWeebcu98`, type **Web app**, “Execute as Me”, “Anyone with a Google Account”. The project has no `doGet`/`doPost`, so its `/exec` address answers **404** — it is of no use to the add-on |
+
+So the code side of the add-on is closed: the installed add-on runs the audited source, and that
+source calls the route the live server answers with 200. What is left is one **live run** in Gmail,
+which needs the owner's account.
+
 ### The original harnesses, re-run against the final commit
 
 ```
@@ -1542,7 +1559,8 @@ falsepositive-check.mjs    -> checked: 132 legitimate domains, flagged: 0 — mi
 Two steps, both of which need the owner's own account or credential — see `OWNER_ACTIONS.md`:
 
 1. paste the VirusTotal and urlscan keys into the two rows above;
-2. sign in to Google and redeploy the Apps Script add-on from `gmail-addon/Code.gs`.
+2. run the add-on once in Gmail: a fresh token from **Connect Gmail**, one analysis, then
+   **Disconnect** — the live check of the add-on.
 
 Everything else of the audit — the code, the tests, the CI, the deployment, the documentation and
 the static site — is done, committed and pushed.
