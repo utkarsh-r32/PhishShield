@@ -1516,17 +1516,18 @@ POST /api/v1/analyze-gmail             (same token)  -> 401   (the token is dead
 GET  /api/integrations/gmail/connections              -> activeCount 0, every connection revoked
 ```
 
-What is still missing is only the **deployed** add-on: the version in Apps Script still calls the
-older `/api/integrations/gmail/revoke`, which is cookie-authenticated and therefore answers 401 to
-an add-on. That is exactly what the two open lines of the original harness show:
+The two open lines of the original harness are written against the *old* add-on path:
 
 ```
 VULN-CONFIRMED  add-on Bearer revoke (disconnectPhishShield path): expected=200 secure / actual=401
 VULN-CONFIRMED  gmail token survives add-on disconnect attempt:    expected=401 / actual=200
 ```
 
-Those two lines are written against the *old* add-on path. The repository's add-on calls the route
-that the live server answers with 200, as the two probes above show.
+That harness drives the add-on source of the *old* deployment, which called the cookie
+authenticated `/api/integrations/gmail/revoke`. The source in the Apps Script editor has since been
+compared with the repository — it is identical, and it calls the route that the live server answers
+with 200 (see the next section). The two lines therefore describe the old add-on, not the code that
+is in the project now; what is missing is one live run of the installed add-on.
 
 ### The add-on in Apps Script — the state of the deployment (checked in a signed-in Google session)
 
@@ -1545,6 +1546,36 @@ So the code side of the add-on is closed: the installed add-on runs the audited 
 source calls the route the live server answers with 200. What is left is one **live run** in Gmail,
 which needs the owner's account.
 
+### The threat-intelligence keys — the wiring is proven, the values are not
+
+The two rows `VIRUSTOTAL_API_KEY` and `URLSCAN_API_KEY` were filled in the environment of the web
+service, saved and deployed (Render deploy `dep-dcde4pvavr4c73bjhc3g`, 10 Dec 2026, 17:35 UTC).
+The service rebuilt and came up healthy (`/health` → `HEALTHY`, database `connected`), and the Intel
+route changed behaviour — it now talks to the two providers instead of answering `NOT_CONFIGURED`:
+
+```
+GET /api/intel/domain?domain=example.com
+
+{
+  "domain": "example.com",
+  "virustotal": { "status": "API_ERROR",
+                  "data": { "error": { "code": "WrongCredentialsError",
+                                       "message": "Wrong API key" } } },
+  "urlscan":    { "status": "API_ERROR",
+                  "data": { "title": "Invalid API key format", "status": 400 } }
+}
+```
+
+This is the wanted result for everything except the values themselves: the environment variables
+are read, sent to both providers and their answers are passed through unchanged. Both providers
+reject the keys that are stored there — VirusTotal answers *Wrong API key*, urlscan answers
+*Invalid API key format* (both saved values were 32 characters long, while a VirusTotal key is 64
+hex characters and a urlscan key is a UUID with dashes). The values therefore have to be replaced by
+the owner; the server side of that step is done and proven.
+
+After that redeploy the live probes still pass: **38/38** against the API, **26/26** against the
+static site.
+
 ### The original harnesses, re-run against the final commit
 
 ```
@@ -1556,11 +1587,12 @@ falsepositive-check.mjs    -> checked: 132 legitimate domains, flagged: 0 — mi
 
 ### What is left for the owner
 
-Two steps, both of which need the owner's own account or credential — see `OWNER_ACTIONS.md`:
+Two items, both of which need the owner's own account or credential — see `OWNER_ACTIONS.md`:
 
-1. paste the VirusTotal and urlscan keys into the two rows above;
-2. run the add-on once in Gmail: a fresh token from **Connect Gmail**, one analysis, then
-   **Disconnect** — the live check of the add-on.
+1. replace the two saved threat-intelligence values with the real ones (VirusTotal: 64 hex
+   characters, urlscan: the full UUID) and save — the wiring is proven, only the values are wrong;
+2. sign in again (the sessions of the audit have expired) and run the add-on once in Gmail: a fresh
+   token from **Connect Gmail**, one analysis, then **Disconnect** — the live check of the add-on.
 
 Everything else of the audit — the code, the tests, the CI, the deployment, the documentation and
 the static site — is done, committed and pushed.
