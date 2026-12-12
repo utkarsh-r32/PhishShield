@@ -178,7 +178,7 @@ Content-Type: text/html; charset="UTF-8"
                             callback: result => { if (active) onCredential(result.credential); }
                         });
                         window.google.accounts.id.renderButton(button.current, {
-                            type: 'standard', theme: 'outline', size: 'large', text: 'signin_with',
+                            type: 'standard', theme: 'outline', size: 'large', text: 'continue_with',
                             shape: 'pill', width: 260
                         });
                         setState('ready');
@@ -199,6 +199,10 @@ Content-Type: text/html; charset="UTF-8"
                                 <span className="flex-1 border-t border-gray-600" />or<span className="flex-1 border-t border-gray-600" />
                             </div>
                             <div className="flex justify-center" ref={button}></div>
+                            <p className="mt-3 text-center text-xs text-gray-400">
+                                New here? Continue with Google to create an analyst account instantly.
+                                Use a verified Gmail or Google Workspace address.
+                            </p>
                         </>
                     )}
                 </div>
@@ -264,8 +268,7 @@ Content-Type: text/html; charset="UTF-8"
 
                         <GoogleSignIn onCredential={onGoogle} />
                         <p className="mt-5 text-[11px] text-gray-500 leading-relaxed">
-                            Accounts are created by an administrator. A session ends when it is signed out,
-                            when the password changes and when the account is deactivated.
+                            Your session ends when you sign out, your password changes or your account is deactivated.
                         </p>
                     </div>
                 </div>

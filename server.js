@@ -316,14 +316,19 @@ app.post('/api/auth/google', authLimiter, async (req, res) => {
     return res.status(403).json({ error: 'Use a verified Gmail or Google Workspace account.' });
   }
   try {
-    // Pin the first verified identity so a reassigned address cannot take over the account.
+    // One atomic signup or login. Never replace an existing role, password or linked identity.
+    const name = Array.from(String(profile.name || '').trim() || email.split('@')[0]).slice(0, 120).join('');
+    const newId = crypto.randomUUID();
     const { rows } = await pool.query(
-      `UPDATE users SET google_sub = $1
-       WHERE email = $2 AND is_active AND (google_sub IS NULL OR google_sub = $1)
+      `INSERT INTO users (id, name, email, password_hash, role, google_sub)
+       VALUES ($1, $2, $3, '!google-only', 'ANALYST', $4)
+       ON CONFLICT (email) DO UPDATE SET google_sub = EXCLUDED.google_sub
+       WHERE users.is_active AND (users.google_sub IS NULL OR users.google_sub = EXCLUDED.google_sub)
        RETURNING id, name, email, role, session_version`,
-      [profile.sub, email]
+      [newId, name, email, profile.sub]
     );
     if (!rows.length) return res.status(403).json({ error: 'Use the Google account matching your active PhishShield account.' });
+    if (rows[0].id === newId) await audit(newId, 'SIGNUP', req, { method: 'google' });
     await finishLogin(req, res, rows[0], 'google');
   } catch (error) {
     if (error.code === '23505') return res.status(403).json({ error: 'This Google account is already linked.' });
@@ -338,7 +343,7 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
     const password = String(req.body.password || '');
     if (!email || !password || !process.env.DATABASE_URL) return res.status(400).json({ error: 'Email, password and database configuration are required.' });
     const { rows } = await pool.query('SELECT * FROM users WHERE email=$1 AND is_active=true', [email]);
-    if (!rows[0] || !(await bcrypt.compare(password, rows[0].password_hash))) return res.status(401).json({ error: 'Invalid email or password' });
+    if (!rows[0] || rows[0].password_hash === '!google-only' || !(await bcrypt.compare(password, rows[0].password_hash))) return res.status(401).json({ error: 'Invalid email or password' });
     await finishLogin(req, res, rows[0], 'password');
   } catch (e) {
     console.error(e);

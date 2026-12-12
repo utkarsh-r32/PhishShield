@@ -187,7 +187,7 @@ function GoogleSignIn({
           type: 'standard',
           theme: 'outline',
           size: 'large',
-          text: 'signin_with',
+          text: 'continue_with',
           shape: 'pill',
           width: 260
         });
@@ -214,7 +214,9 @@ function GoogleSignIn({
   })), /*#__PURE__*/React.createElement("div", {
     className: "flex justify-center",
     ref: button
-  })));
+  }), /*#__PURE__*/React.createElement("p", {
+    className: "mt-3 text-center text-xs text-gray-400"
+  }, "New here? Continue with Google to create an analyst account instantly. Use a verified Gmail or Google Workspace address.")));
 }
 function LoginScreen({
   darkMode,
@@ -284,7 +286,7 @@ function LoginScreen({
     onCredential: onGoogle
   }), /*#__PURE__*/React.createElement("p", {
     className: "mt-5 text-[11px] text-gray-500 leading-relaxed"
-  }, "Accounts are created by an administrator. A session ends when it is signed out, when the password changes and when the account is deactivated.")));
+  }, "Your session ends when you sign out, your password changes or your account is deactivated.")));
 }
 function App() {
   // Dark Mode State
