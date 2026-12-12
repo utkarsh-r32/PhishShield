@@ -257,10 +257,11 @@ function App() {
 
   // Gmail integration state
   const [gmailStatus, setGmailStatus] = useState({
-    activeCount: 0,
+    activeCount: null,
     loading: true,
     token: ''
   });
+  const gmailRequest = useRef(0);
   const [gmailConnecting, setGmailConnecting] = useState(false);
 
   // Admin Center state
@@ -330,8 +331,7 @@ function App() {
       // Never keep a tab of the previous account open (F-03).
       setActiveTab('dashboard');
       showToast('Signed in as ' + data.user.email, 'success');
-      await loadInvestigations();
-      await loadGmailConnections();
+      // The session effect loads both views once.
     } catch (err) {
       setLoginError(err.message || 'Sign in failed');
     } finally {
@@ -536,27 +536,56 @@ function App() {
 
   // ------------------------------------------------ gmail
   const loadGmailConnections = async () => {
-    try {
-      const data = await apiRequest('/api/integrations/gmail/connections');
-      setGmailStatus({
-        activeCount: data.activeCount || 0,
-        loading: false,
-        token: ''
-      });
-    } catch (err) {
-      setGmailStatus({
-        activeCount: 0,
-        loading: false,
-        token: ''
-      });
+    const request = ++gmailRequest.current;
+    setGmailStatus(previous => ({
+      ...previous,
+      loading: true,
+      error: ''
+    }));
+    for (const delay of [0, 1500, 5000]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      if (request !== gmailRequest.current) return;
+      try {
+        const data = await apiRequest('/api/integrations/gmail/connections', {
+          cache: 'no-store'
+        });
+        if (request !== gmailRequest.current) return;
+        if (!Number.isInteger(data?.activeCount) || data.activeCount < 0) {
+          throw new Error('Missing Gmail status');
+        }
+        setGmailStatus(previous => ({
+          activeCount: data.activeCount,
+          loading: false,
+          token: data.activeCount ? previous.token : ''
+        }));
+        return;
+      } catch (err) {
+        if (request !== gmailRequest.current) return;
+        if (err.status === 401) {
+          setLoginError('Your dashboard session expired. Sign in again to check Gmail.');
+          setSession({
+            state: 'anonymous',
+            user: null
+          });
+          return;
+        }
+        if (err.status && err.status < 500) break;
+      }
     }
+    setGmailStatus(previous => ({
+      ...previous,
+      loading: false,
+      error: 'Gmail status unavailable. Try again shortly.'
+    }));
   };
   const connectGmail = async () => {
     setGmailConnecting(true);
     try {
+      const request = ++gmailRequest.current;
       const data = await apiRequest('/api/integrations/gmail/connect', {
         method: 'POST'
       });
+      if (request !== gmailRequest.current) return;
       if (!data.token) throw new Error('The server did not return a connection token.');
       setGmailStatus({
         activeCount: (gmailStatus.activeCount || 0) + 1,
@@ -577,9 +606,11 @@ function App() {
     }
     setGmailConnecting(true);
     try {
+      const request = ++gmailRequest.current;
       await apiRequest('/api/integrations/gmail/revoke', {
         method: 'POST'
       });
+      if (request !== gmailRequest.current) return;
       setGmailStatus({
         activeCount: 0,
         loading: false,
@@ -687,11 +718,21 @@ function App() {
     loadSession();
   }, []);
   useEffect(() => {
-    if (session.state === 'authenticated') {
-      loadInvestigations();
-      loadGmailConnections();
+    if (session.state !== 'authenticated') {
+      setGmailStatus({
+        activeCount: null,
+        loading: true,
+        token: ''
+      });
+      setGmailConnecting(false);
+      return;
     }
-  }, [session.state]);
+    loadInvestigations();
+    loadGmailConnections();
+    return () => {
+      gmailRequest.current++;
+    };
+  }, [session.state, session.user?.id]);
   useEffect(() => {
     if (activeTab === 'admin' && session.user && session.user.role === 'ADMIN') {
       loadAdminUsers();
@@ -1033,9 +1074,12 @@ function App() {
     className: `w-2 h-2 rounded-full ${gmailStatus.activeCount > 0 ? 'bg-emerald-400' : 'bg-gray-500'}`
   }), /*#__PURE__*/React.createElement("span", {
     className: gmailStatus.activeCount > 0 ? 'text-emerald-400' : 'text-gray-400'
-  }, gmailStatus.loading ? 'Checking connections...' : gmailStatus.activeCount > 0 ? gmailStatus.activeCount + ' active connection token(s)' : 'No active connection token'))), /*#__PURE__*/React.createElement("div", {
+  }, gmailStatus.loading ? 'Checking connections...' : gmailStatus.error ? gmailStatus.error : gmailStatus.activeCount > 0 ? gmailStatus.activeCount + ' active connection token(s)' : 'No active connection token'))), /*#__PURE__*/React.createElement("div", {
     className: "flex flex-wrap gap-2"
-  }, gmailStatus.activeCount === 0 ? /*#__PURE__*/React.createElement("button", {
+  }, gmailStatus.error ? /*#__PURE__*/React.createElement("button", {
+    onClick: loadGmailConnections,
+    className: "text-teal-400 font-bold"
+  }, "Retry status check") : gmailStatus.loading ? null : gmailStatus.activeCount === 0 ? /*#__PURE__*/React.createElement("button", {
     onClick: connectGmail,
     disabled: gmailConnecting,
     className: "px-4 py-2.5 rounded-xl bg-teal-500 text-gray-950 font-bold text-sm hover:bg-teal-400 disabled:opacity-50 disabled:cursor-not-allowed transition-all"

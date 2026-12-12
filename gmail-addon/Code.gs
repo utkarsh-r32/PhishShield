@@ -46,14 +46,17 @@ function setStoredToken(token) {
 }
 
 
-/**
- * Check whether the server still accepts the stored token.
- *
- * Returns true when the token is valid, false when the server rejected it
- * (401) and null when the server could not be reached - in that case the
- * token is kept, because a temporary outage must not disconnect the user.
- */
+// A proxy's 401 page does not prove that a Gmail token was revoked.
+function isGmailTokenRejected(response) {
+  if (response.getResponseCode() !== 401) return false;
+  try {
+    return JSON.parse(response.getContentText()).code === 'GMAIL_TOKEN_REJECTED';
+  } catch (error) {
+    return false;
+  }
+}
 
+// True means verified, false means rejected, null means temporarily unknown.
 function verifyConnectionToken(token) {
 
   try {
@@ -79,11 +82,11 @@ function verifyConnectionToken(token) {
     const status =
       response.getResponseCode();
 
-    if (status === 401) {
+    if (isGmailTokenRejected(response)) {
       return false;
     }
 
-    if (status >= 200 && status < 300) {
+    if (status === 200 && JSON.parse(response.getContentText()).connected === true) {
       return true;
     }
 
@@ -123,9 +126,13 @@ function buildHomeCard() {
    * accepts the token: it can be revoked, or lost with a database
    * migration, and the homepage used to keep claiming "CONNECTED".
    */
-  if (verifyConnectionToken(token) === false) {
-    clearStoredToken();
+  const verified = verifyConnectionToken(token);
+  if (verified === false) {
+    if (getStoredToken() === token) clearStoredToken();
     return buildConnectCard();
+  }
+  if (verified === null) {
+    return createErrorCard('Cannot verify Gmail right now. Your token is saved. Reopen the add-on to retry.');
   }
 
   return buildConnectedCard();
@@ -241,9 +248,13 @@ function buildGmailCard(e) {
    * A revoked or stale token must not be presented as a working
    * connection: the user would only find out when an analysis fails.
    */
-  if (verifyConnectionToken(token) === false) {
-    clearStoredToken();
+  const verified = verifyConnectionToken(token);
+  if (verified === false) {
+    if (getStoredToken() === token) clearStoredToken();
     return buildConnectCard();
+  }
+  if (verified === null) {
+    return createErrorCard('Cannot verify Gmail right now. Your token is saved. Reopen the add-on to retry.');
   }
 
   return CardService.newCardBuilder()
@@ -1071,20 +1082,13 @@ function sendToPhishShield(payload) {
       response.getContentText();
 
 
-    if (status === 401) {
-
-      clearStoredToken();
-
-
-      return createErrorCard(
-
-        'Your PhishShield connection has expired ' +
-        'or been revoked. Please reconnect.'
-
-      );
-
+    if (isGmailTokenRejected(response)) {
+      if (getStoredToken() === token) clearStoredToken();
+      return buildConnectCard();
     }
-
+    if (status === 401) {
+      return createErrorCard('Unable to verify this request. Your token is saved. Please retry.');
+    }
 
     if (status === 413) {
 

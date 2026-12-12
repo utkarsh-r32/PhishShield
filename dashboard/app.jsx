@@ -248,10 +248,11 @@ Content-Type: text/html; charset="UTF-8"
 
             // Gmail integration state
             const [gmailStatus, setGmailStatus] = useState({
-                activeCount: 0,
+                activeCount: null,
                 loading: true,
                 token: ''
             });
+            const gmailRequest = useRef(0);
             const [gmailConnecting, setGmailConnecting] = useState(false);
 
             // Admin Center state
@@ -296,8 +297,7 @@ Content-Type: text/html; charset="UTF-8"
                     // Never keep a tab of the previous account open (F-03).
                     setActiveTab('dashboard');
                     showToast('Signed in as ' + data.user.email, 'success');
-                    await loadInvestigations();
-                    await loadGmailConnections();
+                    // The session effect loads both views once.
                 } catch (err) {
                     setLoginError(err.message || 'Sign in failed');
                 } finally {
@@ -501,18 +501,43 @@ Content-Type: text/html; charset="UTF-8"
 
             // ------------------------------------------------ gmail
             const loadGmailConnections = async () => {
-                try {
-                    const data = await apiRequest('/api/integrations/gmail/connections');
-                    setGmailStatus({ activeCount: data.activeCount || 0, loading: false, token: '' });
-                } catch (err) {
-                    setGmailStatus({ activeCount: 0, loading: false, token: '' });
+                const request = ++gmailRequest.current;
+                setGmailStatus(previous => ({ ...previous, loading: true, error: '' }));
+                for (const delay of [0, 1500, 5000]) {
+                    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+                    if (request !== gmailRequest.current) return;
+                    try {
+                        const data = await apiRequest('/api/integrations/gmail/connections', { cache: 'no-store' });
+                        if (request !== gmailRequest.current) return;
+                        if (!Number.isInteger(data?.activeCount) || data.activeCount < 0) {
+                            throw new Error('Missing Gmail status');
+                        }
+                        setGmailStatus(previous => ({
+                            activeCount: data.activeCount, loading: false,
+                            token: data.activeCount ? previous.token : ''
+                        }));
+                        return;
+                    } catch (err) {
+                        if (request !== gmailRequest.current) return;
+                        if (err.status === 401) {
+                            setLoginError('Your dashboard session expired. Sign in again to check Gmail.');
+                            setSession({ state: 'anonymous', user: null });
+                            return;
+                        }
+                        if (err.status && err.status < 500) break;
+                    }
                 }
+                setGmailStatus(previous => ({
+                    ...previous, loading: false, error: 'Gmail status unavailable. Try again shortly.'
+                }));
             };
 
             const connectGmail = async () => {
                 setGmailConnecting(true);
                 try {
+                    const request = ++gmailRequest.current;
                     const data = await apiRequest('/api/integrations/gmail/connect', { method: 'POST' });
+                    if (request !== gmailRequest.current) return;
                     if (!data.token) throw new Error('The server did not return a connection token.');
                     setGmailStatus({ activeCount: (gmailStatus.activeCount || 0) + 1, loading: false, token: data.token });
                     showToast('Gmail connection token generated. Copy it and paste it into the PhishShield Gmail add-on.', 'success');
@@ -531,7 +556,9 @@ Content-Type: text/html; charset="UTF-8"
 
                 setGmailConnecting(true);
                 try {
+                    const request = ++gmailRequest.current;
                     await apiRequest('/api/integrations/gmail/revoke', { method: 'POST' });
+                    if (request !== gmailRequest.current) return;
                     setGmailStatus({ activeCount: 0, loading: false, token: '' });
                     showToast('Gmail connections revoked.', 'success');
                 } catch (err) {
@@ -626,11 +653,15 @@ Content-Type: text/html; charset="UTF-8"
             }, []);
 
             useEffect(() => {
-                if (session.state === 'authenticated') {
-                    loadInvestigations();
-                    loadGmailConnections();
+                if (session.state !== 'authenticated') {
+                    setGmailStatus({ activeCount: null, loading: true, token: '' });
+                    setGmailConnecting(false);
+                    return;
                 }
-            }, [session.state]);
+                loadInvestigations();
+                loadGmailConnections();
+                return () => { gmailRequest.current++; };
+            }, [session.state, session.user?.id]);
 
             useEffect(() => {
                 if (activeTab === 'admin' && session.user && session.user.role === 'ADMIN') {
@@ -977,6 +1008,7 @@ Content-Type: text/html; charset="UTF-8"
                                                 <span className={gmailStatus.activeCount > 0 ? 'text-emerald-400' : 'text-gray-400'}>
                                                     {gmailStatus.loading
                                                         ? 'Checking connections...'
+                                                        : gmailStatus.error ? gmailStatus.error
                                                         : gmailStatus.activeCount > 0
                                                             ? gmailStatus.activeCount + ' active connection token(s)'
                                                             : 'No active connection token'}
@@ -985,7 +1017,11 @@ Content-Type: text/html; charset="UTF-8"
                                         </div>
 
                                         <div className="flex flex-wrap gap-2">
-                                            {gmailStatus.activeCount === 0 ? (
+                                            {gmailStatus.error ? (
+                                                <button onClick={loadGmailConnections} className="text-teal-400 font-bold">
+                                                    Retry status check
+                                                </button>
+                                            ) : gmailStatus.loading ? null : gmailStatus.activeCount === 0 ? (
                                                 <button
                                                     onClick={connectGmail}
                                                     disabled={gmailConnecting}

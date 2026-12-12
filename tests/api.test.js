@@ -519,6 +519,12 @@ test('the Gmail token lifecycle works end to end (F-04)', async () => {
 
   const bearer = { Authorization: 'Bearer ' + token };
 
+  // A dashboard session ending must leave the independent add-on token usable.
+  const logout = await call('POST', '/api/auth/logout', { headers: withCookie(cookie) });
+  assert.equal(logout.status, 200);
+  const expired = await call('GET', '/api/integrations/gmail/connections', { headers: withCookie(cookie) });
+  assert.equal(expired.status, 401);
+
   const status = await call('GET', '/api/integrations/gmail/status', { headers: bearer });
   assert.equal(status.status, 200);
   assert.equal(status.json.connected, true);
@@ -536,6 +542,7 @@ test('the Gmail token lifecycle works end to end (F-04)', async () => {
 
   const after = await call('GET', '/api/integrations/gmail/status', { headers: bearer });
   assert.equal(after.status, 401, 'a revoked token must be rejected');
+  assert.equal(after.json.code, 'GMAIL_TOKEN_REJECTED');
 
   const analyzeAfter = await call('POST', '/api/v1/analyze-gmail', {
     headers: { ...bearer, 'Content-Type': 'application/json' },
@@ -562,10 +569,19 @@ test('the dashboard can list the Gmail connections of the account (F-03)', async
   });
   assert.equal(connect.status, 200);
 
+  // Simulate a long-lived connection older than the most recent history page.
+  await pool.query(
+    `INSERT INTO gmail_connections (id, user_id, token_hash, revoked_at)
+     SELECT gen_random_uuid(), users.id, gen_random_uuid()::text, NOW()
+     FROM users CROSS JOIN generate_series(1, 51) WHERE email = $1`,
+    [ADMIN_EMAIL]
+  );
   const during = await call('GET', '/api/integrations/gmail/connections', {
     headers: withCookie(cookie)
   });
+  assert.equal(during.json.connections.length, 50);
   assert.equal(during.json.activeCount, before.json.activeCount + 1);
+  assert.match(during.headers.get('cache-control'), /no-store/);
 
   const revoke = await call('POST', '/api/integrations/gmail/revoke', {
     headers: withCookie(cookie)

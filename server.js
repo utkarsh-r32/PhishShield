@@ -418,7 +418,12 @@ function hashGmailConnectionToken(token) {
 }
 
 
-// Create a Gmail connection for the logged-in PhishShield user.
+// Keep connection state and one-time token responses out of caches.
+app.use('/api/integrations/gmail', (req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+});
+
 app.post('/api/integrations/gmail/connect', authRequired, async (req, res) => {
   try {
     const token = generateGmailConnectionToken();
@@ -538,7 +543,8 @@ app.post('/api/integrations/gmail/disconnect', authenticateGmailConnection, asyn
 app.get('/api/integrations/gmail/connections', authRequired, async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, created_at, revoked_at
+      `SELECT id, created_at, revoked_at,
+              COUNT(*) FILTER (WHERE revoked_at IS NULL) OVER () AS active_count
          FROM gmail_connections
          WHERE user_id = $1
          ORDER BY created_at DESC
@@ -552,7 +558,7 @@ app.get('/api/integrations/gmail/connections', authRequired, async (req, res) =>
         createdAt: r.created_at,
         revokedAt: r.revoked_at
       })),
-      activeCount: rows.filter(r => !r.revoked_at).length
+      activeCount: Number(rows[0]?.active_count ?? 0)
     });
   } catch (e) {
     console.error('Gmail connections error:', e);
@@ -604,6 +610,7 @@ async function authenticateGmailConnection(req, res, next) {
 
     if (!rows[0]) {
       return res.status(401).json({
+        code: 'GMAIL_TOKEN_REJECTED',
         error: 'Invalid or revoked Gmail connection'
       });
     }
@@ -632,8 +639,8 @@ async function authenticateGmailConnection(req, res, next) {
       e
     );
 
-    res.status(500).json({
-      error: 'Gmail authentication failed'
+    res.status(503).json({
+      error: 'Gmail status temporarily unavailable. Retry shortly.'
     });
   }
 }

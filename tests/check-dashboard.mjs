@@ -127,7 +127,7 @@ if (external.length) {
 // 5. Every local asset that the page refers to must exist.
 const local = [...html.matchAll(/(?:src|href)\s*=\s*["'](\/assets\/[^"']+)["']/gi)].map(m => m[1]);
 for (const asset of local) {
-  const file = path.join(root, asset.replace(/^\//, ''));
+  const file = path.join(root, asset.split(/[?#]/, 1)[0].replace(/^\//, ''));
   if (!fs.existsSync(file)) {
     failed++;
     console.error('the page refers to a missing asset: ' + asset);
