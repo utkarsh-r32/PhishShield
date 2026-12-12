@@ -19,6 +19,10 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { Pool } = require('pg');
 const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const { generateKeyPairSync, randomUUID } = require('node:crypto');
+const googleKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const clientId = 'test.apps.googleusercontent.com';
 
 const PORT = Number(process.env.TEST_PORT || 3199);
 const BASE = 'http://127.0.0.1:' + PORT;
@@ -98,10 +102,15 @@ test.before(async () => {
   await pool.query("DELETE FROM gmail_connections WHERE user_id IN (SELECT id FROM users WHERE email LIKE 'apitest-%')");
   await pool.query("DELETE FROM users WHERE email LIKE 'apitest-%'");
 
-  server = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+  server = spawn(process.execPath, [
+    '--require', path.join(__dirname, 'google-certs.cjs'),
+    path.join(__dirname, '..', 'server.js')
+  ], {
     env: {
       ...process.env,
       PORT: String(PORT),
+      GOOGLE_CLIENT_ID: clientId,
+      TEST_GOOGLE_PUBLIC_KEY: googleKeys.publicKey.export({ type: 'spki', format: 'pem' }),
       DATABASE_URL,
       ADMIN_EMAIL,
       ADMIN_PASSWORD,
@@ -772,4 +781,38 @@ test('the investigation is stored with its verdict', async () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].risk_score, analyzed.json.investigation.scoring.score);
   assert.equal(rows[0].risk_category, analyzed.json.investigation.scoring.riskCategory);
+});
+
+test('Google sign-in verifies the ID token, matches active accounts and pins the subject', async () => {
+  const email = 'apitest-google@gmail.com';
+  const id = randomUUID();
+  await pool.query(
+    "INSERT INTO users (id,name,email,password_hash) VALUES ($1,'Test',$2,$3)",
+    [id, email, await bcrypt.hash(randomUUID(), 4)]
+  );
+  const config = await call('GET', '/api/auth/google/config');
+  assert.equal(config.json.clientId, clientId);
+  const headers = { 'X-PhishShield-Login': 'google' };
+  const login = (changes, requestHeaders = headers) => {
+    const credential = jwt.sign({
+      sub: 'google-user-1', email, email_verified: true,
+      iss: 'https://accounts.google.com', aud: clientId, ...changes
+    }, googleKeys.privateKey, { keyid: 'fixture', algorithm: 'RS256', expiresIn: 300 });
+    return call('POST', '/api/auth/google', { headers: requestHeaders, body: { credential } });
+  };
+  assert.equal((await login({}, {})).status, 403);
+  assert.equal((await login({ aud: 'another-client' })).status, 401);
+  assert.equal((await login({ iss: 'https://example.org' })).status, 401);
+  assert.equal((await login({ email_verified: false })).status, 403);
+  assert.equal((await login({ email: 'apitest-unregistered@gmail.com' })).status, 403);
+  const first = await login({});
+  assert.equal(first.status, 200);
+  assert.equal(first.json.user.id, id);
+  assert.equal(first.json.user.role, 'ANALYST');
+  const me = await call('GET', '/api/auth/me', { headers: withCookie(cookieFrom(first)) });
+  assert.equal(me.json.user.id, id);
+  assert.equal((await login({})).status, 200);
+  assert.equal((await login({ sub: 'another-identity' })).status, 403);
+  await pool.query('UPDATE users SET is_active=false WHERE id=$1', [id]);
+  assert.equal((await login({})).status, 403);
 });

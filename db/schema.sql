@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS users (
 -- added separately. Both statements are idempotent.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0;
 
+ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS users_google_sub_unique ON users(google_sub);
+
 CREATE TABLE IF NOT EXISTS investigations (
   id UUID PRIMARY KEY,
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,

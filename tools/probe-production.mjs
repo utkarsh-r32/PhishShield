@@ -53,12 +53,13 @@ for (const p of ['/', '/index.html', '/assets/dashboard.js', '/assets/vendor/rea
   check('the asset ' + p + ' is served', res.status === 200, 'status ' + res.status);
 }
 
-// 4. The content security policy names no third party origin
+// 4. Only Google Identity Services can appear as an external source
 {
   const res = await req('GET', '/');
   const csp = res.headers.get('content-security-policy') || '';
-  const foreign = (csp.match(/https?:\/\/[^;]+/g) || []);
-  check('the content security policy allows no third party origin', foreign.length === 0, foreign.join(', ') || 'none');
+  const foreign = (csp.match(/https?:\/\/[^;\s]+/g) || [])
+    .filter(url => !['https://accounts.google.com/gsi/', 'https://accounts.google.com/gsi/client', 'https://accounts.google.com/gsi/style'].includes(url));
+  check('only Google Identity Services is allowed as an external CSP source', foreign.length === 0, foreign.join(', ') || 'none');
 }
 
 // 5. The page loads nothing from a CDN

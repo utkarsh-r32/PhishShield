@@ -143,13 +143,87 @@ function extractDomain(input) {
     return value.split('/')[0].split(':')[0].toLowerCase();
   }
 }
+let googleScript;
+function loadGoogleScript() {
+  if (window.google?.accounts?.id) return Promise.resolve();
+  if (!googleScript) {
+    googleScript = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.onload = resolve;
+      script.onerror = () => {
+        googleScript = null;
+        script.remove();
+        reject(new Error('Could not load Google sign-in.'));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return googleScript;
+}
+function GoogleSignIn({
+  onCredential
+}) {
+  const button = useRef(null);
+  const [state, setState] = useState('loading');
+  useEffect(() => {
+    let active = true;
+    async function initialize() {
+      try {
+        const {
+          clientId
+        } = await apiRequest('/api/auth/google/config');
+        if (!active || !clientId) return;
+        await loadGoogleScript();
+        if (!active) return;
+        window.google.accounts.id.initialize({
+          client_id: clientId,
+          callback: result => {
+            if (active) onCredential(result.credential);
+          }
+        });
+        window.google.accounts.id.renderButton(button.current, {
+          type: 'standard',
+          theme: 'outline',
+          size: 'large',
+          text: 'signin_with',
+          shape: 'pill',
+          width: 260
+        });
+        setState('ready');
+      } catch {
+        if (active) setState('unavailable');
+      }
+    }
+    initialize();
+    return () => {
+      active = false;
+    };
+  }, []);
+  return /*#__PURE__*/React.createElement("div", {
+    className: state === 'loading' ? 'invisible h-0 overflow-hidden' : 'mt-5'
+  }, state === 'unavailable' ? /*#__PURE__*/React.createElement("p", {
+    className: "text-center text-xs text-gray-400"
+  }, "Google sign-in unavailable. Use your password or reload.") : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center gap-3 mb-4 text-xs text-gray-400"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "flex-1 border-t border-gray-600"
+  }), "or", /*#__PURE__*/React.createElement("span", {
+    className: "flex-1 border-t border-gray-600"
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "flex justify-center",
+    ref: button
+  })));
+}
 function LoginScreen({
   darkMode,
   loginForm,
   setLoginForm,
   loginError,
   loginBusy,
-  onSubmit
+  onSubmit,
+  onGoogle
 }) {
   return /*#__PURE__*/React.createElement("div", {
     className: `min-h-screen flex items-center justify-center px-4 ${darkMode ? 'bg-gray-950 text-gray-100' : 'bg-gray-50 text-gray-900'}`
@@ -206,7 +280,9 @@ function LoginScreen({
     type: "submit",
     disabled: loginBusy,
     className: "w-full px-4 py-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-gray-950 font-bold text-sm transition-all disabled:opacity-60 disabled:cursor-not-allowed"
-  }, loginBusy ? 'Signing in...' : 'Sign in')), /*#__PURE__*/React.createElement("p", {
+  }, loginBusy ? 'Signing in...' : 'Sign in')), /*#__PURE__*/React.createElement(GoogleSignIn, {
+    onCredential: onGoogle
+  }), /*#__PURE__*/React.createElement("p", {
     className: "mt-5 text-[11px] text-gray-500 leading-relaxed"
   }, "Accounts are created by an administrator. A session ends when it is signed out, when the password changes and when the account is deactivated.")));
 }
@@ -311,14 +387,14 @@ function App() {
       return null;
     }
   };
-  const handleLogin = async e => {
-    e.preventDefault();
+  const signIn = async (path, body, headers = {}) => {
     setLoginBusy(true);
     setLoginError('');
     try {
-      const data = await apiRequest('/api/auth/login', {
+      const data = await apiRequest(path, {
         method: 'POST',
-        body: JSON.stringify(loginForm)
+        headers,
+        body: JSON.stringify(body)
       });
       setSession({
         state: 'authenticated',
@@ -926,7 +1002,15 @@ function App() {
       setLoginForm: setLoginForm,
       loginError: loginError,
       loginBusy: loginBusy,
-      onSubmit: handleLogin
+      onSubmit: event => {
+        event.preventDefault();
+        signIn('/api/auth/login', loginForm);
+      },
+      onGoogle: credential => signIn('/api/auth/google', {
+        credential
+      }, {
+        'X-PhishShield-Login': 'google'
+      })
     });
   }
   return /*#__PURE__*/React.createElement("div", {

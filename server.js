@@ -10,6 +10,10 @@ const multer = require('multer');
 const { simpleParser } = require('mailparser');
 const { Pool } = require('pg');
 const helmet = require('helmet');
+const { OAuth2Client } = require('google-auth-library');
+const googleClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+const googleClient = googleClientId ? new OAuth2Client(googleClientId) : null;
+const googleSources = path => googleClient ? ['https://accounts.google.com/gsi/' + path] : [];
 const rateLimit = require('express-rate-limit');
 
 const app = express();
@@ -59,31 +63,30 @@ const upload = multer({
 });
 
 app.set('trust proxy', 1);
-/*
- * Every script, style and font of the interface is served by this
- * installation, so the content security policy no longer needs a single
- * third party origin. The page used to allow five CDNs and to execute
- * Babel Standalone from one of them (F-16).
- */
+// Only enable Google Identity Services resources and popup support when configured.
 app.use(helmet({
+  crossOriginOpenerPolicy: { policy: googleClient ? 'same-origin-allow-popups' : 'same-origin' },
   crossOriginResourcePolicy: { policy: 'same-origin' },
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
       scriptSrc: [
         "'self'",
-        "'unsafe-inline'"
+        "'unsafe-inline'",
+        ...googleSources('client')
       ],
       styleSrc: [
         "'self'",
-        "'unsafe-inline'"
+        "'unsafe-inline'",
+        ...googleSources('style')
       ],
       fontSrc: [
         "'self'",
         'data:'
       ],
       imgSrc: ["'self'", 'data:', 'blob:'],
-      connectSrc: ["'self'"],
+      connectSrc: ["'self'", ...googleSources('')],
+      frameSrc: ["'self'", ...googleSources('')],
       objectSrc: ["'none'"],
       baseUri: ["'self'"],
       formAction: ["'self'"]
@@ -276,6 +279,59 @@ app.get('/health', async (req, res) => {
   });
 });
 
+async function finishLogin(req, res, account, method) {
+  const { id, name, email, role, session_version } = account;
+  await pool.query('UPDATE users SET last_login_at=NOW() WHERE id=$1', [id]);
+  await audit(id, 'LOGIN', req, { method });
+  const user = { id, name, email, role };
+  setAuthCookie(res, signToken(user, session_version || 0));
+  res.json({ user });
+}
+
+app.get('/api/auth/google/config', (req, res) => {
+  res.set('Cache-Control', 'no-store').json({ clientId: googleClientId });
+});
+
+app.post('/api/auth/google', authLimiter, async (req, res) => {
+  if (!googleClient) return res.status(503).json({ error: 'Google sign-in is unavailable.' });
+  // Only the same-origin dashboard can send this JSON request with a custom header.
+  if (!req.is('application/json') || req.get('X-PhishShield-Login') !== 'google' ||
+      (req.get('Sec-Fetch-Site') && req.get('Sec-Fetch-Site') !== 'same-origin')) {
+    return res.status(403).json({ error: 'Start Google sign-in from PhishShield.' });
+  }
+  const { credential } = req.body;
+  if (typeof credential !== 'string' || !credential || credential.length > 8192) {
+    return res.status(400).json({ error: 'A Google ID token is required.' });
+  }
+  let profile;
+  try {
+    const ticket = await googleClient.verifyIdToken({ idToken: credential, audience: googleClientId });
+    profile = ticket.getPayload();
+  } catch {
+    return res.status(401).json({ error: 'Google sign-in could not be verified. Please try again.' });
+  }
+  const email = String(profile?.email || '').trim().toLowerCase();
+  if (!profile?.sub || profile.email_verified !== true || !email ||
+      (!email.endsWith('@gmail.com') && !profile.hd)) {
+    return res.status(403).json({ error: 'Use a verified Gmail or Google Workspace account.' });
+  }
+  try {
+    // Pin the first verified identity so a reassigned address cannot take over the account.
+    const { rows } = await pool.query(
+      `UPDATE users SET google_sub = $1
+       WHERE email = $2 AND is_active AND (google_sub IS NULL OR google_sub = $1)
+       RETURNING id, name, email, role, session_version`,
+      [profile.sub, email]
+    );
+    if (!rows.length) return res.status(403).json({ error: 'Use the Google account matching your active PhishShield account.' });
+    await finishLogin(req, res, rows[0], 'google');
+  } catch (error) {
+    if (error.code === '23505') return res.status(403).json({ error: 'This Google account is already linked.' });
+    console.error('Google login database error', error.code);
+    res.status(503).json({ error: 'Sign-in is temporarily unavailable.' });
+  }
+});
+
 app.post('/api/auth/login', authLimiter, async (req, res) => {
   try {
     const email = String(req.body.email || '').trim().toLowerCase();
@@ -283,17 +339,7 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
     if (!email || !password || !process.env.DATABASE_URL) return res.status(400).json({ error: 'Email, password and database configuration are required.' });
     const { rows } = await pool.query('SELECT * FROM users WHERE email=$1 AND is_active=true', [email]);
     if (!rows[0] || !(await bcrypt.compare(password, rows[0].password_hash))) return res.status(401).json({ error: 'Invalid email or password' });
-    const user = {
-      id: rows[0].id,
-      name: rows[0].name,
-      email: rows[0].email,
-      role: rows[0].role,
-      sessionVersion: rows[0].session_version || 0
-    };
-    await pool.query('UPDATE users SET last_login_at=NOW() WHERE id=$1', [user.id]);
-    await audit(user.id, 'LOGIN', req);
-    setAuthCookie(res, signToken(user, user.sessionVersion));
-    res.json({ user: { id: user.id, name: user.name, email: user.email, role: user.role } });
+    await finishLogin(req, res, rows[0], 'password');
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: 'Login failed' });
